@@ -34,12 +34,18 @@ export class FireflyClient {
     this.maxPageFetch = options.maxPageFetch ?? 10;
   }
 
-  private buildUrl(path: string, params?: Record<string, string>): string {
+  private buildUrl(path: string, params?: Record<string, string | string[]>): string {
     const cleanPath = path.startsWith("/") ? path : `/${path}`;
     const url = new URL(`${this.baseUrl}/api/v1${cleanPath}`);
     if (params) {
       for (const [key, value] of Object.entries(params)) {
-        url.searchParams.set(key, value);
+        if (Array.isArray(value)) {
+          for (const v of value) {
+            url.searchParams.append(key, v);
+          }
+        } else {
+          url.searchParams.set(key, value);
+        }
       }
     }
     return url.toString();
@@ -138,7 +144,7 @@ export class FireflyClient {
     throw new Error(errorMessage);
   }
 
-  async get<T>(path: string, params?: Record<string, string>): Promise<T> {
+  async get<T>(path: string, params?: Record<string, string | string[]>): Promise<T> {
     const url = this.buildUrl(path, params);
     logger.debug(`GET ${url}`);
     const response = await this.fetchWithRetry(url, {
@@ -148,8 +154,8 @@ export class FireflyClient {
     return this.handleResponse<T>(response, url);
   }
 
-  async post<T>(path: string, body: unknown): Promise<T> {
-    const url = this.buildUrl(path);
+  async post<T>(path: string, body: unknown, queryParams?: Record<string, string | string[]>): Promise<T> {
+    const url = this.buildUrl(path, queryParams);
     logger.debug(`POST ${url}`);
     const response = await this.fetchWithRetry(url, {
       method: "POST",
