@@ -1,14 +1,6 @@
-import { config } from "dotenv";
-import { resolve } from "path";
-import { fileURLToPath } from "url";
-import { dirname } from "path";
+// Vitest loads .env.test automatically via envFiles in vitest.config.ts.
+// This setup file only validates that required env vars are present.
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-
-// Load .env.test before all tests
-config({ path: resolve(__dirname, "../.env.test") });
-
-// Validate required env vars are present
 const required = ["FIREFLY_BASE_URL", "FIREFLY_API_TOKEN"];
 for (const key of required) {
   if (!process.env[key]) {
