@@ -71,11 +71,12 @@ export class FireflyClient {
       return response;
     } catch (error) {
       if (error instanceof Error && error.name === "AbortError") {
+        logger.error(`Request timeout after ${this.timeout}ms: ${url}`);
         throw new Error(`Request timed out after ${this.timeout}ms: ${url}`);
       }
-      throw new Error(
-        `Network error: ${error instanceof Error ? error.message : String(error)}`
-      );
+      const message = error instanceof Error ? error.message : String(error);
+      logger.error(`Network error for ${url}: ${message}`);
+      throw new Error(`Network error: ${message}`);
     } finally {
       clearTimeout(timeoutId);
     }
@@ -141,54 +142,64 @@ export class FireflyClient {
       errorMessage = `HTTP error (${status}). URL: ${url}`;
     }
 
+    logger.error(`Firefly API error: ${errorMessage}`);
     throw new Error(errorMessage);
   }
 
   async get<T>(path: string, params?: Record<string, string | string[]>): Promise<T> {
     const url = this.buildUrl(path, params);
-    logger.debug(`GET ${url}`);
+    logger.debug(`Firefly API -> GET ${url}`);
+    const start = Date.now();
     const response = await this.fetchWithRetry(url, {
       method: "GET",
       headers: this.buildHeaders(false),
     });
+    logger.debug(`Firefly API <- GET ${url} ${response.status} ${Date.now() - start}ms`);
     return this.handleResponse<T>(response, url);
   }
 
   async post<T>(path: string, body: unknown, queryParams?: Record<string, string | string[]>): Promise<T> {
     const url = this.buildUrl(path, queryParams);
-    logger.debug(`POST ${url}`);
+    logger.debug(`Firefly API -> POST ${url}`);
+    const start = Date.now();
     const response = await this.fetchWithRetry(url, {
       method: "POST",
       headers: this.buildHeaders(true),
       body: JSON.stringify(body),
     });
+    logger.debug(`Firefly API <- POST ${url} ${response.status} ${Date.now() - start}ms`);
     return this.handleResponse<T>(response, url);
   }
 
   async put<T>(path: string, body: unknown): Promise<T> {
     const url = this.buildUrl(path);
-    logger.debug(`PUT ${url}`);
+    logger.debug(`Firefly API -> PUT ${url}`);
+    const start = Date.now();
     const response = await this.fetchWithRetry(url, {
       method: "PUT",
       headers: this.buildHeaders(true),
       body: JSON.stringify(body),
     });
+    logger.debug(`Firefly API <- PUT ${url} ${response.status} ${Date.now() - start}ms`);
     return this.handleResponse<T>(response, url);
   }
 
   async delete(path: string): Promise<void> {
     const url = this.buildUrl(path);
-    logger.debug(`DELETE ${url}`);
+    logger.debug(`Firefly API -> DELETE ${url}`);
+    const start = Date.now();
     const response = await this.fetchWithRetry(url, {
       method: "DELETE",
       headers: this.buildHeaders(false),
     });
+    logger.debug(`Firefly API <- DELETE ${url} ${response.status} ${Date.now() - start}ms`);
     await this.handleResponse<void>(response, url);
   }
 
   async postRaw(path: string, body: Buffer, contentType: string): Promise<void> {
     const url = this.buildUrl(path);
-    logger.debug(`POST (raw) ${url}`);
+    logger.debug(`Firefly API -> POST (raw) ${url}`);
+    const start = Date.now();
     const headers: Record<string, string> = {
       Authorization: `Bearer ${this.token}`,
       Accept: "application/vnd.api+json",
@@ -199,12 +210,14 @@ export class FireflyClient {
       headers,
       body,
     });
+    logger.debug(`Firefly API <- POST (raw) ${url} ${response.status} ${Date.now() - start}ms`);
     await this.handleResponse<void>(response, url);
   }
 
   async getRaw(path: string): Promise<Buffer> {
     const url = this.buildUrl(path);
-    logger.debug(`GET (raw) ${url}`);
+    logger.debug(`Firefly API -> GET (raw) ${url}`);
+    const start = Date.now();
     const response = await this.fetchWithRetry(url, {
       method: "GET",
       headers: {
@@ -212,6 +225,7 @@ export class FireflyClient {
         Accept: "*/*",
       },
     });
+    logger.debug(`Firefly API <- GET (raw) ${url} ${response.status} ${Date.now() - start}ms`);
     if (!response.ok) {
       await this.handleResponse<void>(response, url);
     }
