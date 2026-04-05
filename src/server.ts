@@ -173,6 +173,15 @@ import {
   chartsAccountOverviewAnnotations, chartsBudgetOverviewAnnotations, chartsCategoryOverviewAnnotations,
 } from "./tools/reports.js";
 
+import {
+  AttachmentsListSchema, AttachmentsGetSchema, AttachmentsCreateSchema,
+  AttachmentsUpdateSchema, AttachmentsDeleteSchema, AttachmentsUploadSchema, AttachmentsDownloadSchema,
+  handleAttachmentsList, handleAttachmentsGet, handleAttachmentsCreate,
+  handleAttachmentsUpdate, handleAttachmentsDelete, handleAttachmentsUpload, handleAttachmentsDownload,
+  attachmentsListAnnotations, attachmentsGetAnnotations, attachmentsCreateAnnotations,
+  attachmentsUpdateAnnotations, attachmentsDeleteAnnotations, attachmentsUploadAnnotations, attachmentsDownloadAnnotations,
+} from "./tools/attachments.js";
+
 export function createMcpServer(config: AppConfig): McpServer {
   const client = new FireflyClient(config.FIREFLY_BASE_URL, config.FIREFLY_API_TOKEN, {
     timeout: config.FIREFLY_API_TIMEOUT,
@@ -181,7 +190,7 @@ export function createMcpServer(config: AppConfig): McpServer {
 
   const server = new McpServer({
     name: "firefly-iii-mcp",
-    version: "0.7.0",
+    version: "0.8.0",
   });
 
   // ─── Accounts ───────────────────────────────────────────────────────────────
@@ -436,6 +445,16 @@ export function createMcpServer(config: AppConfig): McpServer {
   server.tool("charts_account_overview", "Get account balance chart data (time series) for a date range.", ChartsAccountOverviewSchema.shape, chartsAccountOverviewAnnotations, async (p) => handleChartsAccountOverview(client, p));
   server.tool("charts_budget_overview", "Get budget spending chart data for a date range.", ChartsBudgetOverviewSchema.shape, chartsBudgetOverviewAnnotations, async (p) => handleChartsBudgetOverview(client, p));
   server.tool("charts_category_overview", "Get category spending chart data for a date range.", ChartsCategoryOverviewSchema.shape, chartsCategoryOverviewAnnotations, async (p) => handleChartsCategoryOverview(client, p));
+
+  // ─── Attachments ──────────────────────────────────────────────────────────────
+
+  server.tool("attachments_list", "List all attachments. Optionally specify page.", AttachmentsListSchema.shape, attachmentsListAnnotations, async (p) => handleAttachmentsList(client, p));
+  server.tool("attachments_get", "Get a single attachment by ID.", AttachmentsGetSchema.shape, attachmentsGetAnnotations, async (p) => handleAttachmentsGet(client, p));
+  server.tool("attachments_create", "Create attachment metadata (filename, type, and ID of the resource to attach to). Supported types: Account, Bill, Budget, Category, PiggyBank, Tag, TransactionJournal.", AttachmentsCreateSchema.shape, attachmentsCreateAnnotations, async (p) => handleAttachmentsCreate(client, p));
+  server.tool("attachments_update", "Update attachment metadata (filename, title, notes).", AttachmentsUpdateSchema.shape, attachmentsUpdateAnnotations, async (p) => handleAttachmentsUpdate(client, p));
+  server.tool("attachments_delete", "Delete an attachment by ID.", AttachmentsDeleteSchema.shape, attachmentsDeleteAnnotations, async (p) => handleAttachmentsDelete(client, p));
+  server.tool("attachments_upload", "Upload file content (base64-encoded) to an existing attachment.", AttachmentsUploadSchema.shape, attachmentsUploadAnnotations, async (p) => handleAttachmentsUpload(client, p));
+  server.tool("attachments_download", "Download attachment file content, returned as base64-encoded string.", AttachmentsDownloadSchema.shape, attachmentsDownloadAnnotations, async (p) => handleAttachmentsDownload(client, p));
 
   return server;
 }
