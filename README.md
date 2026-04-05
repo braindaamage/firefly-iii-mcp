@@ -82,23 +82,53 @@ Restart Claude Desktop. The 114 Firefly III tools will be available in every con
 
 ### Claude Desktop — remote HTTP transport
 
-If the MCP server is running on a remote host (e.g. deployed via Docker), configure Claude Desktop to connect over Streamable HTTP:
+Claude Desktop only supports stdio-based servers natively. To connect to a remote MCP server over HTTP, use the [`mcp-remote`](https://www.npmjs.com/package/mcp-remote) bridge:
 
 ```json
 {
   "mcpServers": {
     "firefly-iii": {
-      "type": "streamable-http",
-      "url": "https://your-mcp-server.example.com/mcp",
-      "headers": {
-        "Authorization": "Bearer your-mcp-auth-token"
-      }
+      "command": "npx",
+      "args": [
+        "-y",
+        "mcp-remote",
+        "https://your-mcp-server.example.com/mcp"
+      ]
     }
   }
 }
 ```
 
-Replace `url` with your server's public endpoint and `Authorization` with the `MCP_AUTH_TOKEN` you configured on the server. If the server runs without auth (`MCP_AUTH_TOKEN` unset), omit the `headers` block.
+If the server requires authentication (`MCP_AUTH_TOKEN`), pass the headers flag:
+
+```json
+{
+  "mcpServers": {
+    "firefly-iii": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "mcp-remote",
+        "https://your-mcp-server.example.com/mcp",
+        "--header",
+        "Authorization: Bearer your-mcp-auth-token"
+      ]
+    }
+  }
+}
+```
+
+Restart Claude Desktop after saving.
+
+### Claude.ai — remote HTTP transport
+
+On [claude.ai](https://claude.ai), remote MCP servers are configured as connectors:
+
+1. Go to **Settings > Connectors**
+2. Click **Add custom connector**
+3. Enter the server URL: `https://your-mcp-server.example.com/mcp`
+4. Configure authentication if required
+5. Set tool permissions
 
 ### Docker — HTTP transport
 
