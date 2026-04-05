@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import http from "http";
 import { createHttpApp } from "../src/index.js";
+import { initLogger } from "../src/logger.js";
 import type { AppConfig } from "../src/config.js";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -23,6 +24,7 @@ function buildConfig(overrides?: Partial<AppConfig>): AppConfig {
 async function startServer(
   config: AppConfig
 ): Promise<{ baseUrl: string; close: () => Promise<void> }> {
+  initLogger(config.LOG_LEVEL);
   const app = createHttpApp(config);
   const server = http.createServer(app);
 

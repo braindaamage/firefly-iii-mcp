@@ -1,4 +1,4 @@
-type LogLevel = "debug" | "info" | "warn" | "error";
+export type LogLevel = "debug" | "info" | "warn" | "error";
 
 const LEVELS: Record<LogLevel, number> = {
   debug: 0,
@@ -7,14 +7,14 @@ const LEVELS: Record<LogLevel, number> = {
   error: 3,
 };
 
-function getConfiguredLevel(): LogLevel {
-  const raw = process.env.LOG_LEVEL ?? "info";
-  if (raw in LEVELS) return raw as LogLevel;
-  return "info";
+let configuredLevel: LogLevel = "info";
+
+export function initLogger(level: LogLevel): void {
+  configuredLevel = level;
 }
 
 function shouldLog(level: LogLevel): boolean {
-  return LEVELS[level] >= LEVELS[getConfiguredLevel()];
+  return LEVELS[level] >= LEVELS[configuredLevel];
 }
 
 function formatMessage(level: LogLevel, message: string): string {
