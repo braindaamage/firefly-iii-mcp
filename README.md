@@ -80,6 +80,26 @@ Add to your `claude_desktop_config.json`:
 
 Restart Claude Desktop. The 114 Firefly III tools will be available in every conversation.
 
+### Claude Desktop — remote HTTP transport
+
+If the MCP server is running on a remote host (e.g. deployed via Docker), configure Claude Desktop to connect over Streamable HTTP:
+
+```json
+{
+  "mcpServers": {
+    "firefly-iii": {
+      "type": "streamable-http",
+      "url": "https://your-mcp-server.example.com/mcp",
+      "headers": {
+        "Authorization": "Bearer your-mcp-auth-token"
+      }
+    }
+  }
+}
+```
+
+Replace `url` with your server's public endpoint and `Authorization` with the `MCP_AUTH_TOKEN` you configured on the server. If the server runs without auth (`MCP_AUTH_TOKEN` unset), omit the `headers` block.
+
 ### Docker — HTTP transport
 
 **Build:**
