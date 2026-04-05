@@ -268,6 +268,7 @@ After startup, open Firefly III at `http://localhost:8080` to create your accoun
 
 | Tool | Description |
 |---|---|
+| `search_transactions` | Full-text search across transactions; supports operators like `amount_more:`, `category_is:`, `date_after:`, etc. |
 | `search_accounts` | Full-text search across accounts |
 | `autocomplete_accounts` | Account name autocomplete |
 | `autocomplete_categories` | Category name autocomplete |
@@ -279,7 +280,7 @@ After startup, open Firefly III at `http://localhost:8080` to create your accoun
 | `autocomplete_rules` | Rule title autocomplete |
 | `autocomplete_descriptions` | Transaction description autocomplete |
 
-### Reports & Charts (16 tools)
+### Reports & Charts (15 tools)
 
 | Tool | Description |
 |---|---|
