@@ -13,7 +13,6 @@ import { createTestAccount, cleanup } from "../helpers.js";
 describe("accounts tools", () => {
   let client: FireflyClient;
   const createdAccountIds: number[] = [];
-  const createdTransactionIds: number[] = [];
 
   beforeAll(() => {
     client = new FireflyClient(
@@ -23,10 +22,7 @@ describe("accounts tools", () => {
   });
 
   afterAll(async () => {
-    await cleanup(client, {
-      transactions: createdTransactionIds,
-      accounts: createdAccountIds,
-    });
+    await cleanup(client, { accounts: createdAccountIds });
   });
 
   // ─── accounts_list ────────────────────────────────────────────────────────

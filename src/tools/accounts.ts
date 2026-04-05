@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { FireflyClient } from "../client/firefly-client.js";
+import { formatTransactionSummary, paginationFooter } from "./formatters.js";
 
 // ─── Schemas ──────────────────────────────────────────────────────────────────
 
@@ -179,22 +180,6 @@ function formatAccount(acc: AccountData): string {
   if (a.account_role) lines.push(`**Role:** ${a.account_role}`);
   if (a.notes) lines.push(`**Notes:** ${a.notes}`);
   return lines.join("\n");
-}
-
-function formatTransactionSummary(tx: TransactionData, index: number): string {
-  const splits = tx.attributes.transactions ?? [];
-  const first = splits[0];
-  if (!first) return `${index}. [ID: ${tx.id}] (no data)`;
-  const currency = first.currency_symbol ?? first.currency_code ?? "";
-  const splitInfo = splits.length > 1 ? ` (${splits.length} splits)` : "";
-  return `${index}. [ID: ${tx.id}] ${first.date} — ${first.description} — ${currency} ${first.amount}${splitInfo}`;
-}
-
-function paginationFooter(
-  pagination: { current_page: number; total_pages: number } | undefined
-): string {
-  if (!pagination || pagination.current_page >= pagination.total_pages) return "";
-  return `\nUse page=${pagination.current_page + 1} to see more.`;
 }
 
 // ─── Handlers ─────────────────────────────────────────────────────────────────

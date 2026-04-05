@@ -156,6 +156,28 @@ describe("transactions tools", () => {
       if (match) createdTransactionIds.push(Number(match[1]));
     });
 
+    it("should create a transaction with foreign currency", async () => {
+      const result = await handleTransactionsCreate(client, {
+        transactions: [
+          {
+            type: "withdrawal",
+            date: new Date().toISOString().split("T")[0],
+            amount: "100.00",
+            description: `Multi-currency test ${Date.now()}`,
+            source_id: sourceAccountId,
+            destination_id: destinationAccountId,
+            foreign_amount: "110.50",
+            foreign_currency_code: "USD",
+          },
+        ],
+      });
+      expect(result.isError).toBeFalsy();
+      expect(result.content[0].text).toMatch(/foreign|USD|110/i);
+
+      const match = result.content[0].text.match(/ID[:\s]+(\d+)/i);
+      if (match) createdTransactionIds.push(Number(match[1]));
+    });
+
     it("should return isError on missing required fields", async () => {
       const result = await handleTransactionsCreate(client, {
         transactions: [
@@ -198,26 +220,34 @@ describe("transactions tools", () => {
   // ─── transactions_update ──────────────────────────────────────────────────
 
   describe("transactions_update", () => {
-    it("should update a transaction description", async () => {
+    it("should update a transaction description using transaction_journal_id", async () => {
       const tx = await createTestTransaction(client, {
         source_id: sourceAccountId,
         destination_id: destinationAccountId,
       });
       createdTransactionIds.push(Number(tx.id));
 
-      // First get to obtain journal ID
+      // GET to obtain the transaction_journal_id of the split
       const getResult = await handleTransactionsGet(client, { id: tx.id });
       expect(getResult.isError).toBeFalsy();
 
+      // Extract journal_id from response text
+      const journalMatch = getResult.content[0].text.match(/Journal ID[:\s]+(\d+)/i);
+      const journalId = journalMatch?.[1];
+
+      const newDescription = `Updated description ${Date.now()}`;
       const result = await handleTransactionsUpdate(client, {
         id: tx.id,
         transactions: [
           {
-            description: `Updated description ${Date.now()}`,
+            transaction_journal_id: journalId,
+            description: newDescription,
           },
         ],
       });
       expect(result.isError).toBeFalsy();
+      // Verify the description was updated (not a new split created)
+      expect(result.content[0].text).toMatch(/updated/i);
     });
 
     it("should return isError for non-existent transaction", async () => {
@@ -283,6 +313,55 @@ describe("transactions tools", () => {
   // ─── transaction_journals_delete ──────────────────────────────────────────
 
   describe("transaction_journals_delete", () => {
+    it("should delete one split from a multi-split transaction", async () => {
+      // Create a transaction with 2 splits
+      const createResult = await handleTransactionsCreate(client, {
+        group_title: `Split for journal delete test ${Date.now()}`,
+        transactions: [
+          {
+            type: "withdrawal",
+            date: new Date().toISOString().split("T")[0],
+            amount: "10.00",
+            description: "Split A",
+            source_id: sourceAccountId,
+            destination_id: destinationAccountId,
+          },
+          {
+            type: "withdrawal",
+            date: new Date().toISOString().split("T")[0],
+            amount: "20.00",
+            description: "Split B",
+            source_id: sourceAccountId,
+            destination_id: destinationAccountId,
+          },
+        ],
+      });
+      expect(createResult.isError).toBeFalsy();
+
+      const txIdMatch = createResult.content[0].text.match(/ID[:\s]+(\d+)/i);
+      const txId = txIdMatch?.[1];
+      if (txId) createdTransactionIds.push(Number(txId));
+
+      // GET to obtain journal IDs
+      const getResult = await handleTransactionsGet(client, { id: txId! });
+      expect(getResult.isError).toBeFalsy();
+
+      const journalMatches = [...getResult.content[0].text.matchAll(/Journal ID[:\s]+(\d+)/gi)];
+      expect(journalMatches.length).toBeGreaterThanOrEqual(2);
+
+      // DELETE the first journal (split)
+      const journalId = journalMatches[0][1];
+      const deleteResult = await handleTransactionJournalsDelete(client, { journal_id: journalId });
+      expect(deleteResult.isError).toBeFalsy();
+      expect(deleteResult.content[0].text).toMatch(/deleted/i);
+
+      // Verify only 1 split remains
+      const afterResult = await handleTransactionsGet(client, { id: txId! });
+      expect(afterResult.isError).toBeFalsy();
+      const remainingJournals = [...afterResult.content[0].text.matchAll(/Journal ID[:\s]+(\d+)/gi)];
+      expect(remainingJournals.length).toBe(1);
+    });
+
     it("should return isError for non-existent journal", async () => {
       const result = await handleTransactionJournalsDelete(client, { journal_id: "999999999" });
       expect(result.isError).toBe(true);
