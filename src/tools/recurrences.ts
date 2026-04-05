@@ -261,7 +261,7 @@ export async function handleRecurrencesTrigger(
     const q: Record<string, string> = {};
     if (params.date) q.date = params.date;
 
-    await client.post("/recurrences/trigger", {}, q);
+    await client.get("/cron/run", q);
     return {
       content: [{ type: "text", text: "Recurrences triggered successfully." }],
     };

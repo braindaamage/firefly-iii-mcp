@@ -68,7 +68,7 @@ describe("FireflyClient", () => {
     it("should timeout on slow or unreachable requests", async () => {
       // Use a non-routable address and 1ms timeout to guarantee a timeout/network error
       const fastClient = new FireflyClient("http://10.255.255.1", "any-token", { timeout: 1 });
-      await expect(fastClient.get("/accounts")).rejects.toThrow(/timeout|network/i);
+      await expect(fastClient.get("/accounts")).rejects.toThrow(/timed out|timeout|network/i);
     });
   });
 

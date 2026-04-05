@@ -76,7 +76,7 @@ describe("categories tools", () => {
       expect(result.isError).toBeFalsy();
       expect(result.content[0].text).toMatch(/created|ID/i);
 
-      const match = result.content[0].text.match(/ID[:\s]+(\d+)/i);
+      const match = result.content[0].text.match(/\*\*ID:\*\*\s*(\d+)/);
       if (match) createdCategoryIds.push(Number(match[1]));
     });
 
@@ -87,7 +87,7 @@ describe("categories tools", () => {
       });
       expect(result.isError).toBeFalsy();
 
-      const match = result.content[0].text.match(/ID[:\s]+(\d+)/i);
+      const match = result.content[0].text.match(/\*\*ID:\*\*\s*(\d+)/);
       if (match) createdCategoryIds.push(Number(match[1]));
     });
 

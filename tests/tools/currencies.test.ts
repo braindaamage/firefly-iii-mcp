@@ -90,7 +90,7 @@ describe("currencies tools", () => {
       const result = await handleCurrenciesCreate(client, {
         code,
         name: `Test Currency ${code}`,
-        symbol: `¤${code.slice(-2)}`,
+        symbol: code.slice(-3),
         decimal_places: 2,
       });
       expect(result.isError).toBeFalsy();

@@ -142,8 +142,10 @@ export async function createTestPiggyBank(
 ): Promise<CreatedPiggyBank> {
   const result = await client.post<SingleItemResponse>("/piggy-banks", {
     name: name ?? `Test Piggy Bank ${Date.now()}`,
-    account_id: accountId,
+    accounts: [{ account_id: accountId }],
     target_amount: "500.00",
+    transaction_currency_code: "EUR",
+    start_date: new Date().toISOString().split("T")[0],
   });
   return result.data;
 }
@@ -179,21 +181,26 @@ export interface CreatedCurrency {
 
 export async function createTestRecurrence(
   client: FireflyClient,
-  title?: string
+  title?: string,
+  sourceId?: string,
+  destinationId?: string
 ): Promise<CreatedRecurrence> {
+  // v6 requires source_id/destination_id (source_name causes 500 in FF III v6.5.9)
+  // Also requires nr_of_repetitions or repeat_until (not both)
   const result = await client.post<SingleItemResponse>("/recurrences", {
     type: "withdrawal",
     title: title ?? `Test Recurrence ${Date.now()}`,
     first_date: new Date().toISOString().split("T")[0],
     active: true,
     apply_rules: false,
+    nr_of_repetitions: 3,
     repetitions: [{ type: "monthly", moment: "1", skip: 0, weekend: 1 }],
     transactions: [
       {
         description: `Test recurrence txn ${Date.now()}`,
         amount: "10.00",
-        source_name: "Test Source",
-        destination_name: "Test Destination",
+        source_id: sourceId ?? "1",
+        destination_id: destinationId ?? "2",
       },
     ],
   });
@@ -204,11 +211,11 @@ export async function createTestCurrency(
   client: FireflyClient,
   code?: string
 ): Promise<CreatedCurrency> {
-  const currencyCode = code ?? `T${Date.now().toString().slice(-4)}`;
+  const currencyCode = code ?? `T${Date.now().toString().slice(-5)}`;
   const result = await client.post<{ data: { id: string; attributes: Record<string, unknown> } }>("/currencies", {
     code: currencyCode,
     name: `Test Currency ${currencyCode}`,
-    symbol: `¤${currencyCode.slice(-2)}`,
+    symbol: currencyCode.slice(-3),
     decimal_places: 2,
     enabled: false,
   });

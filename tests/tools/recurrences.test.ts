@@ -8,21 +8,40 @@ import {
   handleRecurrencesDelete,
   handleRecurrencesTrigger,
 } from "../../src/tools/recurrences.js";
-import { createTestRecurrence, cleanup } from "../helpers.js";
+import { createTestAccount, createTestRecurrence, cleanup } from "../helpers.js";
 
 describe("recurrences tools", () => {
   let client: FireflyClient;
+  let sourceAccountId: string;
+  let destinationAccountId: string;
   const createdRecurrenceIds: number[] = [];
+  const createdAccountIds: number[] = [];
 
-  beforeAll(() => {
+  beforeAll(async () => {
     client = new FireflyClient(
       process.env.FIREFLY_BASE_URL!,
       process.env.FIREFLY_API_TOKEN!
     );
+
+    // v6 requires source_id/destination_id — create dedicated test accounts
+    const src = await createTestAccount(client, {
+      name: `Rec Source ${Date.now()}`,
+      type: "asset",
+      account_role: "defaultAsset",
+    });
+    sourceAccountId = src.id;
+    createdAccountIds.push(Number(src.id));
+
+    const dest = await createTestAccount(client, {
+      name: `Rec Dest ${Date.now()}`,
+      type: "expense",
+    });
+    destinationAccountId = dest.id;
+    createdAccountIds.push(Number(dest.id));
   });
 
   afterAll(async () => {
-    await cleanup(client, { recurrences: createdRecurrenceIds });
+    await cleanup(client, { recurrences: createdRecurrenceIds, accounts: createdAccountIds });
   });
 
   // ─── recurrences_list ──────────────────────────────────────────────────────
@@ -51,7 +70,7 @@ describe("recurrences tools", () => {
 
   describe("recurrences_get", () => {
     it("should get a recurrence by ID", async () => {
-      const rec = await createTestRecurrence(client);
+      const rec = await createTestRecurrence(client, undefined, sourceAccountId, destinationAccountId);
       createdRecurrenceIds.push(Number(rec.id));
 
       const result = await handleRecurrencesGet(client, { id: rec.id });
@@ -74,20 +93,21 @@ describe("recurrences tools", () => {
         type: "withdrawal",
         title: `Test Recurrence ${Date.now()}`,
         first_date: new Date().toISOString().split("T")[0],
+        nr_of_repetitions: 3,
         repetitions: [{ type: "monthly", moment: "1" }],
         transactions: [
           {
             description: "Monthly expense",
             amount: "50.00",
-            source_name: "Checking Account",
-            destination_name: "Test Expense",
+            source_id: sourceAccountId,
+            destination_id: destinationAccountId,
           },
         ],
       });
       expect(result.isError).toBeFalsy();
       expect(result.content[0].text).toMatch(/created|ID/i);
 
-      const match = result.content[0].text.match(/ID[:\s]+(\d+)/i);
+      const match = result.content[0].text.match(/\*\*ID:\*\*\s*(\d+)/);
       if (match) createdRecurrenceIds.push(Number(match[1]));
     });
 
@@ -105,15 +125,15 @@ describe("recurrences tools", () => {
           {
             description: "Rent",
             amount: "800.00",
-            source_name: "Checking Account",
-            destination_name: "Landlord",
+            source_id: sourceAccountId,
+            destination_id: destinationAccountId,
             currency_code: "EUR",
           },
         ],
       });
       expect(result.isError).toBeFalsy();
 
-      const match = result.content[0].text.match(/ID[:\s]+(\d+)/i);
+      const match = result.content[0].text.match(/\*\*ID:\*\*\s*(\d+)/);
       if (match) createdRecurrenceIds.push(Number(match[1]));
     });
 
@@ -133,12 +153,20 @@ describe("recurrences tools", () => {
 
   describe("recurrences_update", () => {
     it("should update a recurrence title", async () => {
-      const rec = await createTestRecurrence(client);
+      const rec = await createTestRecurrence(client, undefined, sourceAccountId, destinationAccountId);
       createdRecurrenceIds.push(Number(rec.id));
 
+      // v6 requires repetitions and transactions even on update
       const result = await handleRecurrencesUpdate(client, {
         id: rec.id,
         title: `Updated Recurrence ${Date.now()}`,
+        repetitions: [{ type: "monthly", moment: "1" }],
+        transactions: [{
+          description: "Updated txn",
+          amount: "10.00",
+          source_id: sourceAccountId,
+          destination_id: destinationAccountId,
+        }],
       });
       expect(result.isError).toBeFalsy();
       expect(result.content[0].text).toMatch(/updated|ID/i);
@@ -154,7 +182,7 @@ describe("recurrences tools", () => {
 
   describe("recurrences_delete", () => {
     it("should delete a recurrence", async () => {
-      const rec = await createTestRecurrence(client);
+      const rec = await createTestRecurrence(client, undefined, sourceAccountId, destinationAccountId);
 
       const result = await handleRecurrencesDelete(client, { id: rec.id });
       expect(result.isError).toBeFalsy();

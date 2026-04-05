@@ -86,7 +86,7 @@ describe("accounts tools", () => {
       expect(result.content[0].text).toMatch(/created|ID/i);
 
       // Extract ID from response and schedule cleanup
-      const match = result.content[0].text.match(/ID[:\s]+(\d+)/i);
+      const match = result.content[0].text.match(/\*\*ID:\*\*\s*(\d+)/);
       if (match) createdAccountIds.push(Number(match[1]));
     });
 
@@ -97,7 +97,7 @@ describe("accounts tools", () => {
       });
       expect(result.isError).toBeFalsy();
 
-      const match = result.content[0].text.match(/ID[:\s]+(\d+)/i);
+      const match = result.content[0].text.match(/\*\*ID:\*\*\s*(\d+)/);
       if (match) createdAccountIds.push(Number(match[1]));
     });
 

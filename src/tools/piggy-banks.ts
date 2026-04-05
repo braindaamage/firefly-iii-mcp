@@ -172,7 +172,15 @@ export async function handlePiggyBanksCreate(
   params: PiggyBanksCreateParams
 ): Promise<CallToolResult> {
   try {
-    const response = await client.post<PiggyBankResponse>("/piggy-banks", params);
+    const { account_id, ...rest } = params;
+    const body = {
+      ...rest,
+      accounts: [{ account_id }],
+      start_date: rest.start_date ?? new Date().toISOString().split("T")[0],
+      transaction_currency_code: "EUR",
+      target_amount: rest.target_amount ?? "0.00",
+    };
+    const response = await client.post<PiggyBankResponse>("/piggy-banks", body);
     return {
       content: [
         { type: "text", text: `Piggy bank created successfully.\n\n${formatPiggyBank(response.data)}` },

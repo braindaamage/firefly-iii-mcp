@@ -89,7 +89,7 @@ describe("budgets tools", () => {
       expect(result.isError).toBeFalsy();
       expect(result.content[0].text).toMatch(/created|ID/i);
 
-      const match = result.content[0].text.match(/ID[:\s]+(\d+)/i);
+      const match = result.content[0].text.match(/\*\*ID:\*\*\s*(\d+)/);
       if (match) createdBudgetIds.push(Number(match[1]));
     });
 
@@ -104,7 +104,7 @@ describe("budgets tools", () => {
       });
       expect(result.isError).toBeFalsy();
 
-      const match = result.content[0].text.match(/ID[:\s]+(\d+)/i);
+      const match = result.content[0].text.match(/\*\*ID:\*\*\s*(\d+)/);
       if (match) createdBudgetIds.push(Number(match[1]));
     });
 
@@ -251,7 +251,7 @@ describe("budgets tools", () => {
         amount: "100.00",
       });
       expect(createResult.isError).toBeFalsy();
-      const limitMatch = createResult.content[0].text.match(/ID[:\s]+(\d+)/i);
+      const limitMatch = createResult.content[0].text.match(/\*\*ID:\*\*\s*(\d+)/);
       const limitId = limitMatch?.[1] ?? "";
 
       const result = await handleBudgetLimitsUpdate(client, {
@@ -288,7 +288,7 @@ describe("budgets tools", () => {
         amount: "100.00",
       });
       expect(createResult.isError).toBeFalsy();
-      const limitMatch = createResult.content[0].text.match(/ID[:\s]+(\d+)/i);
+      const limitMatch = createResult.content[0].text.match(/\*\*ID:\*\*\s*(\d+)/);
       const limitId = limitMatch?.[1] ?? "";
 
       const result = await handleBudgetLimitsDelete(client, {

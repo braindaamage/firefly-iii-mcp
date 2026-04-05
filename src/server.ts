@@ -190,7 +190,7 @@ export function createMcpServer(config: AppConfig): McpServer {
 
   const server = new McpServer({
     name: "firefly-iii-mcp",
-    version: "0.8.0",
+    version: "0.9.0",
   });
 
   // ─── Accounts ───────────────────────────────────────────────────────────────
