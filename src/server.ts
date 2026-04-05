@@ -83,6 +83,36 @@ import {
   ruleGroupsTestAnnotations, ruleGroupsTriggerAnnotations,
 } from "./tools/rules.js";
 
+import {
+  BudgetsListSchema, BudgetsGetSchema, BudgetsCreateSchema, BudgetsUpdateSchema,
+  BudgetsDeleteSchema, BudgetsTransactionsSchema,
+  BudgetLimitsListSchema, BudgetLimitsCreateSchema, BudgetLimitsUpdateSchema, BudgetLimitsDeleteSchema,
+  handleBudgetsList, handleBudgetsGet, handleBudgetsCreate, handleBudgetsUpdate,
+  handleBudgetsDelete, handleBudgetsTransactions,
+  handleBudgetLimitsList, handleBudgetLimitsCreate, handleBudgetLimitsUpdate, handleBudgetLimitsDelete,
+  budgetsListAnnotations, budgetsGetAnnotations, budgetsCreateAnnotations, budgetsUpdateAnnotations,
+  budgetsDeleteAnnotations, budgetsTransactionsAnnotations,
+  budgetLimitsListAnnotations, budgetLimitsCreateAnnotations, budgetLimitsUpdateAnnotations, budgetLimitsDeleteAnnotations,
+} from "./tools/budgets.js";
+
+import {
+  PiggyBanksListSchema, PiggyBanksGetSchema, PiggyBanksCreateSchema, PiggyBanksUpdateSchema,
+  PiggyBanksDeleteSchema, PiggyBanksEventsSchema,
+  handlePiggyBanksList, handlePiggyBanksGet, handlePiggyBanksCreate, handlePiggyBanksUpdate,
+  handlePiggyBanksDelete, handlePiggyBanksEvents,
+  piggyBanksListAnnotations, piggyBanksGetAnnotations, piggyBanksCreateAnnotations,
+  piggyBanksUpdateAnnotations, piggyBanksDeleteAnnotations, piggyBanksEventsAnnotations,
+} from "./tools/piggy-banks.js";
+
+import {
+  BillsListSchema, BillsGetSchema, BillsCreateSchema, BillsUpdateSchema,
+  BillsDeleteSchema, BillsTransactionsSchema, BillsRulesSchema,
+  handleBillsList, handleBillsGet, handleBillsCreate, handleBillsUpdate,
+  handleBillsDelete, handleBillsTransactions, handleBillsRules,
+  billsListAnnotations, billsGetAnnotations, billsCreateAnnotations, billsUpdateAnnotations,
+  billsDeleteAnnotations, billsTransactionsAnnotations, billsRulesAnnotations,
+} from "./tools/bills.js";
+
 export function createMcpServer(config: AppConfig): McpServer {
   const client = new FireflyClient(config.FIREFLY_BASE_URL, config.FIREFLY_API_TOKEN, {
     timeout: config.FIREFLY_API_TIMEOUT,
@@ -91,7 +121,7 @@ export function createMcpServer(config: AppConfig): McpServer {
 
   const server = new McpServer({
     name: "firefly-iii-mcp",
-    version: "0.3.0",
+    version: "0.4.0",
   });
 
   // ─── Accounts ───────────────────────────────────────────────────────────────
@@ -240,6 +270,38 @@ export function createMcpServer(config: AppConfig): McpServer {
   server.tool("rules_delete", "Delete a rule by ID. This is irreversible.", RulesDeleteSchema.shape, rulesDeleteAnnotations, async (p) => handleRulesDelete(client, p));
   server.tool("rules_test", "Test a rule against existing transactions (dry run — no changes made).", RulesTestSchema.shape, rulesTestAnnotations, async (p) => handleRulesTest(client, p));
   server.tool("rules_trigger", "Execute a rule against existing transactions.", RulesTriggerSchema.shape, rulesTriggerAnnotations, async (p) => handleRulesTrigger(client, p));
+
+  // ─── Budgets ─────────────────────────────────────────────────────────────────
+
+  server.tool("budgets_list", "List budgets. Supports optional date range and page filters.", BudgetsListSchema.shape, budgetsListAnnotations, async (p) => handleBudgetsList(client, p));
+  server.tool("budgets_get", "Get a budget by ID.", BudgetsGetSchema.shape, budgetsGetAnnotations, async (p) => handleBudgetsGet(client, p));
+  server.tool("budgets_create", "Create a new budget. Supports auto-budget types: reset (fixed monthly amount) or rollover (carry over unused funds).", BudgetsCreateSchema.shape, budgetsCreateAnnotations, async (p) => handleBudgetsCreate(client, p));
+  server.tool("budgets_update", "Update an existing budget by ID.", BudgetsUpdateSchema.shape, budgetsUpdateAnnotations, async (p) => handleBudgetsUpdate(client, p));
+  server.tool("budgets_delete", "Delete a budget by ID. This is irreversible.", BudgetsDeleteSchema.shape, budgetsDeleteAnnotations, async (p) => handleBudgetsDelete(client, p));
+  server.tool("budgets_transactions", "List transactions for a budget. Supports date range and type filters.", BudgetsTransactionsSchema.shape, budgetsTransactionsAnnotations, async (p) => handleBudgetsTransactions(client, p));
+  server.tool("budget_limits_list", "List spending limits for a budget. Supports date range filter.", BudgetLimitsListSchema.shape, budgetLimitsListAnnotations, async (p) => handleBudgetLimitsList(client, p));
+  server.tool("budget_limits_create", "Create a spending limit for a budget within a date range.", BudgetLimitsCreateSchema.shape, budgetLimitsCreateAnnotations, async (p) => handleBudgetLimitsCreate(client, p));
+  server.tool("budget_limits_update", "Update a budget spending limit by ID.", BudgetLimitsUpdateSchema.shape, budgetLimitsUpdateAnnotations, async (p) => handleBudgetLimitsUpdate(client, p));
+  server.tool("budget_limits_delete", "Delete a budget spending limit. This is irreversible.", BudgetLimitsDeleteSchema.shape, budgetLimitsDeleteAnnotations, async (p) => handleBudgetLimitsDelete(client, p));
+
+  // ─── Piggy Banks ─────────────────────────────────────────────────────────────
+
+  server.tool("piggy_banks_list", "List all piggy banks (savings goals).", PiggyBanksListSchema.shape, piggyBanksListAnnotations, async (p) => handlePiggyBanksList(client, p));
+  server.tool("piggy_banks_get", "Get a piggy bank by ID.", PiggyBanksGetSchema.shape, piggyBanksGetAnnotations, async (p) => handlePiggyBanksGet(client, p));
+  server.tool("piggy_banks_create", "Create a new piggy bank (savings goal) linked to an asset account.", PiggyBanksCreateSchema.shape, piggyBanksCreateAnnotations, async (p) => handlePiggyBanksCreate(client, p));
+  server.tool("piggy_banks_update", "Update an existing piggy bank by ID.", PiggyBanksUpdateSchema.shape, piggyBanksUpdateAnnotations, async (p) => handlePiggyBanksUpdate(client, p));
+  server.tool("piggy_banks_delete", "Delete a piggy bank by ID. This is irreversible.", PiggyBanksDeleteSchema.shape, piggyBanksDeleteAnnotations, async (p) => handlePiggyBanksDelete(client, p));
+  server.tool("piggy_banks_events", "List transaction events for a piggy bank.", PiggyBanksEventsSchema.shape, piggyBanksEventsAnnotations, async (p) => handlePiggyBanksEvents(client, p));
+
+  // ─── Bills ───────────────────────────────────────────────────────────────────
+
+  server.tool("bills_list", "List bills (recurring subscriptions). Supports date range and page filters.", BillsListSchema.shape, billsListAnnotations, async (p) => handleBillsList(client, p));
+  server.tool("bills_get", "Get a bill by ID.", BillsGetSchema.shape, billsGetAnnotations, async (p) => handleBillsGet(client, p));
+  server.tool("bills_create", "Create a new bill (recurring subscription). repeat_freq: weekly, monthly, quarterly, half-year, yearly.", BillsCreateSchema.shape, billsCreateAnnotations, async (p) => handleBillsCreate(client, p));
+  server.tool("bills_update", "Update an existing bill by ID.", BillsUpdateSchema.shape, billsUpdateAnnotations, async (p) => handleBillsUpdate(client, p));
+  server.tool("bills_delete", "Delete a bill by ID. This is irreversible.", BillsDeleteSchema.shape, billsDeleteAnnotations, async (p) => handleBillsDelete(client, p));
+  server.tool("bills_transactions", "List transactions linked to a bill. Supports date range and type filters.", BillsTransactionsSchema.shape, billsTransactionsAnnotations, async (p) => handleBillsTransactions(client, p));
+  server.tool("bills_rules", "List rules associated with a bill.", BillsRulesSchema.shape, billsRulesAnnotations, async (p) => handleBillsRules(client, p));
 
   return server;
 }
