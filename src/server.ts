@@ -113,6 +113,30 @@ import {
   billsDeleteAnnotations, billsTransactionsAnnotations, billsRulesAnnotations,
 } from "./tools/bills.js";
 
+import {
+  RecurrencesListSchema, RecurrencesGetSchema, RecurrencesCreateSchema, RecurrencesUpdateSchema,
+  RecurrencesDeleteSchema, RecurrencesTriggerSchema,
+  handleRecurrencesList, handleRecurrencesGet, handleRecurrencesCreate, handleRecurrencesUpdate,
+  handleRecurrencesDelete, handleRecurrencesTrigger,
+  recurrencesListAnnotations, recurrencesGetAnnotations, recurrencesCreateAnnotations,
+  recurrencesUpdateAnnotations, recurrencesDeleteAnnotations, recurrencesTriggerAnnotations,
+} from "./tools/recurrences.js";
+
+import {
+  CurrenciesListSchema, CurrenciesGetSchema, CurrenciesCreateSchema, CurrenciesUpdateSchema,
+  CurrenciesDeleteSchema, CurrenciesEnableSchema, CurrenciesDisableSchema,
+  CurrenciesSetPrimarySchema, CurrenciesGetPrimarySchema,
+  ExchangeRatesListSchema, ExchangeRatesGetSchema, ExchangeRatesCreateSchema,
+  handleCurrenciesList, handleCurrenciesGet, handleCurrenciesCreate, handleCurrenciesUpdate,
+  handleCurrenciesDelete, handleCurrenciesEnable, handleCurrenciesDisable,
+  handleCurrenciesSetPrimary, handleCurrenciesGetPrimary,
+  handleExchangeRatesList, handleExchangeRatesGet, handleExchangeRatesCreate,
+  currenciesListAnnotations, currenciesGetAnnotations, currenciesCreateAnnotations,
+  currenciesUpdateAnnotations, currenciesDeleteAnnotations, currenciesEnableAnnotations,
+  currenciesDisableAnnotations, currenciesSetPrimaryAnnotations, currenciesGetPrimaryAnnotations,
+  exchangeRatesListAnnotations, exchangeRatesGetAnnotations, exchangeRatesCreateAnnotations,
+} from "./tools/currencies.js";
+
 export function createMcpServer(config: AppConfig): McpServer {
   const client = new FireflyClient(config.FIREFLY_BASE_URL, config.FIREFLY_API_TOKEN, {
     timeout: config.FIREFLY_API_TIMEOUT,
@@ -121,7 +145,7 @@ export function createMcpServer(config: AppConfig): McpServer {
 
   const server = new McpServer({
     name: "firefly-iii-mcp",
-    version: "0.4.0",
+    version: "0.5.0",
   });
 
   // ─── Accounts ───────────────────────────────────────────────────────────────
@@ -302,6 +326,30 @@ export function createMcpServer(config: AppConfig): McpServer {
   server.tool("bills_delete", "Delete a bill by ID. This is irreversible.", BillsDeleteSchema.shape, billsDeleteAnnotations, async (p) => handleBillsDelete(client, p));
   server.tool("bills_transactions", "List transactions linked to a bill. Supports date range and type filters.", BillsTransactionsSchema.shape, billsTransactionsAnnotations, async (p) => handleBillsTransactions(client, p));
   server.tool("bills_rules", "List rules associated with a bill.", BillsRulesSchema.shape, billsRulesAnnotations, async (p) => handleBillsRules(client, p));
+
+  // ─── Recurrences ─────────────────────────────────────────────────────────────
+
+  server.tool("recurrences_list", "List all recurring transactions.", RecurrencesListSchema.shape, recurrencesListAnnotations, async (p) => handleRecurrencesList(client, p));
+  server.tool("recurrences_get", "Get a recurring transaction by ID.", RecurrencesGetSchema.shape, recurrencesGetAnnotations, async (p) => handleRecurrencesGet(client, p));
+  server.tool("recurrences_create", "Create a recurring transaction. repetitions[].type: daily, weekly, ndom, monthly, yearly. weekend: 1=ignore, 2=postpone to Monday, 3=move to Friday, 4=skip.", RecurrencesCreateSchema.shape, recurrencesCreateAnnotations, async (p) => handleRecurrencesCreate(client, p));
+  server.tool("recurrences_update", "Update a recurring transaction by ID.", RecurrencesUpdateSchema.shape, recurrencesUpdateAnnotations, async (p) => handleRecurrencesUpdate(client, p));
+  server.tool("recurrences_delete", "Delete a recurring transaction by ID. This is irreversible.", RecurrencesDeleteSchema.shape, recurrencesDeleteAnnotations, async (p) => handleRecurrencesDelete(client, p));
+  server.tool("recurrences_trigger", "Trigger all pending recurring transactions for today (or a specific date).", RecurrencesTriggerSchema.shape, recurrencesTriggerAnnotations, async (p) => handleRecurrencesTrigger(client, p));
+
+  // ─── Currencies ───────────────────────────────────────────────────────────────
+
+  server.tool("currencies_list", "List all currencies.", CurrenciesListSchema.shape, currenciesListAnnotations, async (p) => handleCurrenciesList(client, p));
+  server.tool("currencies_get", "Get a currency by its code (e.g. EUR, USD).", CurrenciesGetSchema.shape, currenciesGetAnnotations, async (p) => handleCurrenciesGet(client, p));
+  server.tool("currencies_create", "Create a new currency with code, name, symbol, and decimal places.", CurrenciesCreateSchema.shape, currenciesCreateAnnotations, async (p) => handleCurrenciesCreate(client, p));
+  server.tool("currencies_update", "Update an existing currency by code.", CurrenciesUpdateSchema.shape, currenciesUpdateAnnotations, async (p) => handleCurrenciesUpdate(client, p));
+  server.tool("currencies_delete", "Delete a currency by code. This is irreversible.", CurrenciesDeleteSchema.shape, currenciesDeleteAnnotations, async (p) => handleCurrenciesDelete(client, p));
+  server.tool("currencies_enable", "Enable a currency (make it available for use).", CurrenciesEnableSchema.shape, currenciesEnableAnnotations, async (p) => handleCurrenciesEnable(client, p));
+  server.tool("currencies_disable", "Disable a currency.", CurrenciesDisableSchema.shape, currenciesDisableAnnotations, async (p) => handleCurrenciesDisable(client, p));
+  server.tool("currencies_set_primary", "Set a currency as the primary/default currency for this Firefly III instance.", CurrenciesSetPrimarySchema.shape, currenciesSetPrimaryAnnotations, async (p) => handleCurrenciesSetPrimary(client, p));
+  server.tool("currencies_get_primary", "Get the current primary/default currency.", CurrenciesGetPrimarySchema.shape, currenciesGetPrimaryAnnotations, async (p) => handleCurrenciesGetPrimary(client, p));
+  server.tool("exchange_rates_list", "List stored exchange rates.", ExchangeRatesListSchema.shape, exchangeRatesListAnnotations, async (p) => handleExchangeRatesList(client, p));
+  server.tool("exchange_rates_get", "Get the exchange rate between two currencies on a given date.", ExchangeRatesGetSchema.shape, exchangeRatesGetAnnotations, async (p) => handleExchangeRatesGet(client, p));
+  server.tool("exchange_rates_create", "Store an exchange rate between two currencies.", ExchangeRatesCreateSchema.shape, exchangeRatesCreateAnnotations, async (p) => handleExchangeRatesCreate(client, p));
 
   return server;
 }
