@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { FireflyClient } from "../client/firefly-client.js";
-import { formatTransactionSummary, paginationFooter } from "./formatters.js";
+import { formatTransactionSummary, paginationFooter, errorResult } from "./formatters.js";
 
 // ─── Schemas ──────────────────────────────────────────────────────────────────
 
@@ -33,7 +33,7 @@ export const CategoriesTransactionsSchema = z.object({
   start: z.string().optional().describe("Start date (YYYY-MM-DD)"),
   end: z.string().optional().describe("End date (YYYY-MM-DD)"),
   type: z
-    .enum(["withdrawal", "deposit", "transfer"])
+    .enum(["withdrawal", "deposit", "transfer", "reconciliation"])
     .optional()
     .describe("Filter by transaction type"),
   page: z.number().int().positive().optional().describe("Page number"),
@@ -277,8 +277,3 @@ export const categoriesTransactionsAnnotations = {
   idempotentHint: true,
   openWorldHint: true,
 };
-
-function errorResult(action: string, error: unknown): CallToolResult {
-  const message = error instanceof Error ? error.message : String(error);
-  return { content: [{ type: "text", text: `Error ${action}: ${message}` }], isError: true };
-}

@@ -2,6 +2,8 @@
  * Shared formatting utilities for MCP tool responses.
  */
 
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+
 interface TransactionSummaryAttributes {
   transactions?: Array<{
     date?: string;
@@ -31,4 +33,9 @@ export function paginationFooter(
 ): string {
   if (!pagination || pagination.current_page >= pagination.total_pages) return "";
   return `\nUse page=${pagination.current_page + 1} to see more.`;
+}
+
+export function errorResult(action: string, error: unknown): CallToolResult {
+  const message = error instanceof Error ? error.message : String(error);
+  return { content: [{ type: "text", text: `Error ${action}: ${message}` }], isError: true };
 }

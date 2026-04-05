@@ -148,7 +148,7 @@ export async function cleanup(
   if (resources.tags) {
     for (const tag of resources.tags) {
       try {
-        await client.delete(`/tags/${tag}`);
+        await client.delete(`/tags/${encodeURIComponent(tag)}`);
       } catch (e) {
         errors.push(e as Error);
       }

@@ -253,6 +253,23 @@ describe("rules tools", () => {
   });
 
   describe("rules_delete", () => {
+    it("should delete a rule", async () => {
+      const createResult = await handleRulesCreate(client, {
+        title: `Delete Test Rule ${Date.now()}`,
+        rule_group_id: testRuleGroupId,
+        trigger: "store-journal",
+        triggers: [{ type: "description_contains", value: "delete-me", active: true, stop_processing: false }],
+        actions: [{ type: "set_category", value: "X", active: true, stop_processing: false }],
+      });
+      expect(createResult.isError).toBeFalsy();
+      const match = createResult.content[0].text.match(/ID[:\s]+(\d+)/i);
+      const tempId = match?.[1] ?? "";
+
+      const result = await handleRulesDelete(client, { id: tempId });
+      expect(result.isError).toBeFalsy();
+      expect(result.content[0].text).toMatch(/deleted/i);
+    });
+
     it("should return isError for non-existent rule", async () => {
       const result = await handleRulesDelete(client, { id: "999999999" });
       expect(result.isError).toBe(true);
@@ -260,6 +277,20 @@ describe("rules tools", () => {
   });
 
   describe("rule_groups_delete", () => {
+    it("should delete a rule group", async () => {
+      const createResult = await handleRuleGroupsCreate(client, {
+        title: `Delete Test Group ${Date.now()}`,
+        active: true,
+      });
+      expect(createResult.isError).toBeFalsy();
+      const match = createResult.content[0].text.match(/ID[:\s]+(\d+)/i);
+      const tempId = match?.[1] ?? "";
+
+      const result = await handleRuleGroupsDelete(client, { id: tempId });
+      expect(result.isError).toBeFalsy();
+      expect(result.content[0].text).toMatch(/deleted/i);
+    });
+
     it("should return isError for non-existent group", async () => {
       const result = await handleRuleGroupsDelete(client, { id: "999999999" });
       expect(result.isError).toBe(true);

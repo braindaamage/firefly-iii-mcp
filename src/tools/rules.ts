@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { FireflyClient } from "../client/firefly-client.js";
-import { paginationFooter } from "./formatters.js";
+import { paginationFooter, errorResult } from "./formatters.js";
 
 // ─── Sub-schemas ──────────────────────────────────────────────────────────────
 
@@ -252,11 +252,11 @@ function formatRuleGroup(group: RuleGroupData): string {
 
 function buildTestTriggerQuery(
   params: RulesTestParams | RuleGroupsTestParams
-): Record<string, string> {
-  const q: Record<string, string> = {};
+): Record<string, string | string[]> {
+  const q: Record<string, string | string[]> = {};
   if (params.start) q.start = params.start;
   if (params.end) q.end = params.end;
-  if (params.accounts?.length) q["accounts[]"] = params.accounts.join(",");
+  if (params.accounts?.length) q["accounts[]"] = params.accounts;
   return q;
 }
 
@@ -408,7 +408,7 @@ export async function handleRuleGroupsTrigger(
   params: RuleGroupsTriggerParams
 ): Promise<CallToolResult> {
   try {
-    await client.post(`/rule-groups/${params.id}/trigger`, buildTestTriggerQuery(params));
+    await client.post(`/rule-groups/${params.id}/trigger`, {}, buildTestTriggerQuery(params));
     return {
       content: [{ type: "text", text: `Rule group ${params.id} triggered successfully.` }],
     };
@@ -537,7 +537,7 @@ export async function handleRulesTrigger(
   params: RulesTriggerParams
 ): Promise<CallToolResult> {
   try {
-    await client.post(`/rules/${params.id}/trigger`, buildTestTriggerQuery(params));
+    await client.post(`/rules/${params.id}/trigger`, {}, buildTestTriggerQuery(params));
     return { content: [{ type: "text", text: `Rule ${params.id} triggered successfully.` }] };
   } catch (error) {
     return errorResult(`triggering rule ${params.id}`, error);
@@ -561,8 +561,3 @@ export const rulesUpdateAnnotations = { title: "Update Rule", readOnlyHint: fals
 export const rulesDeleteAnnotations = { title: "Delete Rule", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true };
 export const rulesTestAnnotations = { title: "Test Rule", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true };
 export const rulesTriggerAnnotations = { title: "Trigger Rule", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true };
-
-function errorResult(action: string, error: unknown): CallToolResult {
-  const message = error instanceof Error ? error.message : String(error);
-  return { content: [{ type: "text", text: `Error ${action}: ${message}` }], isError: true };
-}
