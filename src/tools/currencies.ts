@@ -306,7 +306,7 @@ export async function handleCurrenciesSetPrimary(
 ): Promise<CallToolResult> {
   try {
     const response = await client.post<CurrencyResponse>(
-      `/currencies/${encodeURIComponent(params.code)}/make-default`,
+      `/currencies/${encodeURIComponent(params.code)}/primary`,
       {}
     );
     return {
@@ -327,7 +327,7 @@ export async function handleCurrenciesGetPrimary(
   _params: CurrenciesGetPrimaryParams
 ): Promise<CallToolResult> {
   try {
-    const response = await client.get<CurrencyResponse>("/currencies/default");
+    const response = await client.get<CurrencyResponse>("/currencies/primary");
     return { content: [{ type: "text", text: formatCurrency(response.data) }] };
   } catch (error) {
     return errorResult("getting primary currency", error);
@@ -372,13 +372,10 @@ export async function handleExchangeRatesGet(
   params: ExchangeRatesGetParams
 ): Promise<CallToolResult> {
   try {
-    const q: Record<string, string> = {
-      from: params.from,
-      to: params.to,
-    };
-    if (params.date) q.date = params.date;
+    let path = `/exchange-rates/${encodeURIComponent(params.from)}/${encodeURIComponent(params.to)}`;
+    if (params.date) path += `/${encodeURIComponent(params.date)}`;
 
-    const response = await client.get<ExchangeRateResponse>("/exchange-rates", q);
+    const response = await client.get<ExchangeRateResponse>(path);
     return { content: [{ type: "text", text: formatExchangeRate(response.data) }] };
   } catch (error) {
     return errorResult(`getting exchange rate ${params.from}→${params.to}`, error);
