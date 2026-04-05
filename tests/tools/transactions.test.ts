@@ -1,0 +1,291 @@
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { FireflyClient } from "../../src/client/firefly-client.js";
+import {
+  handleTransactionsList,
+  handleTransactionsGet,
+  handleTransactionsCreate,
+  handleTransactionsUpdate,
+  handleTransactionsDelete,
+  handleTransactionJournalsGet,
+  handleTransactionJournalsDelete,
+} from "../../src/tools/transactions.js";
+import { createTestAccount, createTestTransaction, cleanup } from "../helpers.js";
+
+describe("transactions tools", () => {
+  let client: FireflyClient;
+  const createdAccountIds: number[] = [];
+  const createdTransactionIds: number[] = [];
+
+  // We'll reuse a source and destination account across tests
+  let sourceAccountId: string;
+  let destinationAccountId: string;
+
+  beforeAll(async () => {
+    client = new FireflyClient(
+      process.env.FIREFLY_BASE_URL!,
+      process.env.FIREFLY_API_TOKEN!
+    );
+
+    // Create reusable test accounts
+    const source = await createTestAccount(client, {
+      name: `TX Source ${Date.now()}`,
+      type: "asset",
+      account_role: "defaultAsset",
+    });
+    sourceAccountId = source.id;
+    createdAccountIds.push(Number(source.id));
+
+    const dest = await createTestAccount(client, {
+      name: `TX Dest ${Date.now()}`,
+      type: "expense",
+    });
+    destinationAccountId = dest.id;
+    createdAccountIds.push(Number(dest.id));
+  });
+
+  afterAll(async () => {
+    await cleanup(client, {
+      transactions: createdTransactionIds,
+      accounts: createdAccountIds,
+    });
+  });
+
+  // ─── transactions_list ────────────────────────────────────────────────────
+
+  describe("transactions_list", () => {
+    it("should list transactions", async () => {
+      const result = await handleTransactionsList(client, {});
+      expect(result.isError).toBeFalsy();
+      expect(result.content[0]).toHaveProperty("type", "text");
+      expect(typeof result.content[0].text).toBe("string");
+    });
+
+    it("should filter by type", async () => {
+      const result = await handleTransactionsList(client, { type: "withdrawal" });
+      expect(result.isError).toBeFalsy();
+    });
+
+    it("should filter by date range", async () => {
+      const result = await handleTransactionsList(client, {
+        start: "2024-01-01",
+        end: "2024-12-31",
+      });
+      expect(result.isError).toBeFalsy();
+    });
+
+    it("should support page param", async () => {
+      const result = await handleTransactionsList(client, { page: 1 });
+      expect(result.isError).toBeFalsy();
+    });
+  });
+
+  // ─── transactions_create ──────────────────────────────────────────────────
+
+  describe("transactions_create", () => {
+    it("should create a simple withdrawal", async () => {
+      const result = await handleTransactionsCreate(client, {
+        transactions: [
+          {
+            type: "withdrawal",
+            date: new Date().toISOString().split("T")[0],
+            amount: "25.00",
+            description: `Test withdrawal ${Date.now()}`,
+            source_id: sourceAccountId,
+            destination_id: destinationAccountId,
+          },
+        ],
+      });
+      expect(result.isError).toBeFalsy();
+      expect(result.content[0].text).toMatch(/created|ID/i);
+
+      const match = result.content[0].text.match(/ID[:\s]+(\d+)/i);
+      if (match) createdTransactionIds.push(Number(match[1]));
+    });
+
+    it("should create a transaction with multiple splits", async () => {
+      const result = await handleTransactionsCreate(client, {
+        group_title: `Split TX ${Date.now()}`,
+        transactions: [
+          {
+            type: "withdrawal",
+            date: new Date().toISOString().split("T")[0],
+            amount: "10.00",
+            description: "Split part 1",
+            source_id: sourceAccountId,
+            destination_id: destinationAccountId,
+          },
+          {
+            type: "withdrawal",
+            date: new Date().toISOString().split("T")[0],
+            amount: "15.00",
+            description: "Split part 2",
+            source_id: sourceAccountId,
+            destination_id: destinationAccountId,
+          },
+        ],
+      });
+      expect(result.isError).toBeFalsy();
+
+      const match = result.content[0].text.match(/ID[:\s]+(\d+)/i);
+      if (match) createdTransactionIds.push(Number(match[1]));
+    });
+
+    it("should create a deposit", async () => {
+      // For deposit: source is revenue (expense type in reverse), destination is asset
+      const revenueAccount = await createTestAccount(client, {
+        name: `Revenue ${Date.now()}`,
+        type: "revenue",
+      });
+      createdAccountIds.push(Number(revenueAccount.id));
+
+      const result = await handleTransactionsCreate(client, {
+        transactions: [
+          {
+            type: "deposit",
+            date: new Date().toISOString().split("T")[0],
+            amount: "100.00",
+            description: `Test deposit ${Date.now()}`,
+            source_id: revenueAccount.id,
+            destination_id: sourceAccountId,
+          },
+        ],
+      });
+      expect(result.isError).toBeFalsy();
+
+      const match = result.content[0].text.match(/ID[:\s]+(\d+)/i);
+      if (match) createdTransactionIds.push(Number(match[1]));
+    });
+
+    it("should return isError on missing required fields", async () => {
+      const result = await handleTransactionsCreate(client, {
+        transactions: [
+          {
+            type: "withdrawal",
+            date: new Date().toISOString().split("T")[0],
+            amount: "",
+            description: "bad",
+            source_id: sourceAccountId,
+            destination_id: destinationAccountId,
+          },
+        ],
+      });
+      expect(result.isError).toBe(true);
+    });
+  });
+
+  // ─── transactions_get ─────────────────────────────────────────────────────
+
+  describe("transactions_get", () => {
+    it("should get a transaction with all splits", async () => {
+      const tx = await createTestTransaction(client, {
+        source_id: sourceAccountId,
+        destination_id: destinationAccountId,
+      });
+      createdTransactionIds.push(Number(tx.id));
+
+      const result = await handleTransactionsGet(client, { id: tx.id });
+      expect(result.isError).toBeFalsy();
+      expect(result.content[0].text).toMatch(new RegExp(tx.id));
+    });
+
+    it("should return isError for non-existent transaction", async () => {
+      const result = await handleTransactionsGet(client, { id: "999999999" });
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toMatch(/404|not found/i);
+    });
+  });
+
+  // ─── transactions_update ──────────────────────────────────────────────────
+
+  describe("transactions_update", () => {
+    it("should update a transaction description", async () => {
+      const tx = await createTestTransaction(client, {
+        source_id: sourceAccountId,
+        destination_id: destinationAccountId,
+      });
+      createdTransactionIds.push(Number(tx.id));
+
+      // First get to obtain journal ID
+      const getResult = await handleTransactionsGet(client, { id: tx.id });
+      expect(getResult.isError).toBeFalsy();
+
+      const result = await handleTransactionsUpdate(client, {
+        id: tx.id,
+        transactions: [
+          {
+            description: `Updated description ${Date.now()}`,
+          },
+        ],
+      });
+      expect(result.isError).toBeFalsy();
+    });
+
+    it("should return isError for non-existent transaction", async () => {
+      const result = await handleTransactionsUpdate(client, {
+        id: "999999999",
+        transactions: [{ description: "X" }],
+      });
+      expect(result.isError).toBe(true);
+    });
+  });
+
+  // ─── transactions_delete ──────────────────────────────────────────────────
+
+  describe("transactions_delete", () => {
+    it("should delete a transaction", async () => {
+      const tx = await createTestTransaction(client, {
+        source_id: sourceAccountId,
+        destination_id: destinationAccountId,
+      });
+      // Don't add to cleanup — we delete in the test
+
+      const result = await handleTransactionsDelete(client, { id: tx.id });
+      expect(result.isError).toBeFalsy();
+      expect(result.content[0].text).toMatch(/deleted/i);
+    });
+
+    it("should return isError for non-existent transaction", async () => {
+      const result = await handleTransactionsDelete(client, { id: "999999999" });
+      expect(result.isError).toBe(true);
+    });
+  });
+
+  // ─── transaction_journals_get ─────────────────────────────────────────────
+
+  describe("transaction_journals_get", () => {
+    it("should get a transaction journal (split) by journal ID", async () => {
+      const tx = await createTestTransaction(client, {
+        source_id: sourceAccountId,
+        destination_id: destinationAccountId,
+      });
+      createdTransactionIds.push(Number(tx.id));
+
+      // Get the journal ID from the transaction
+      const txData = tx.attributes as {
+        transactions?: Array<{ transaction_journal_id?: string }>;
+      };
+      const journalId = txData.transactions?.[0]?.transaction_journal_id;
+      if (!journalId) {
+        // If journal ID not available in create response, skip
+        return;
+      }
+
+      const result = await handleTransactionJournalsGet(client, { journal_id: journalId });
+      expect(result.isError).toBeFalsy();
+    });
+
+    it("should return isError for non-existent journal", async () => {
+      const result = await handleTransactionJournalsGet(client, { journal_id: "999999999" });
+      expect(result.isError).toBe(true);
+    });
+  });
+
+  // ─── transaction_journals_delete ──────────────────────────────────────────
+
+  describe("transaction_journals_delete", () => {
+    it("should return isError for non-existent journal", async () => {
+      const result = await handleTransactionJournalsDelete(client, { journal_id: "999999999" });
+      expect(result.isError).toBe(true);
+    });
+  });
+});
