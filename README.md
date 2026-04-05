@@ -1,6 +1,6 @@
 # firefly-iii-mcp
 
-An [MCP (Model Context Protocol)](https://modelcontextprotocol.io) server for [Firefly III](https://www.firefly-iii.org/), exposing 114 tools across 14 resource categories so AI agents (Claude, Cursor, etc.) can manage your personal finances directly.
+An [MCP (Model Context Protocol)](https://modelcontextprotocol.io) server for [Firefly III](https://www.firefly-iii.org/), exposing 114 tools across 13 resource categories so AI agents (Claude, Cursor, etc.) can manage your personal finances directly.
 
 ## Features
 
