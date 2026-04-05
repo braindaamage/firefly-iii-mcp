@@ -166,6 +166,55 @@ export async function createTestBill(
 
 // ─── Cleanup ──────────────────────────────────────────────────────────────────
 
+export interface CreatedRecurrence {
+  id: string;
+  attributes: Record<string, unknown>;
+}
+
+export interface CreatedCurrency {
+  id: string;
+  code: string;
+  attributes: Record<string, unknown>;
+}
+
+export async function createTestRecurrence(
+  client: FireflyClient,
+  title?: string
+): Promise<CreatedRecurrence> {
+  const result = await client.post<SingleItemResponse>("/recurrences", {
+    type: "withdrawal",
+    title: title ?? `Test Recurrence ${Date.now()}`,
+    first_date: new Date().toISOString().split("T")[0],
+    active: true,
+    apply_rules: false,
+    repetitions: [{ type: "monthly", moment: "1", skip: 0, weekend: 1 }],
+    transactions: [
+      {
+        description: `Test recurrence txn ${Date.now()}`,
+        amount: "10.00",
+        source_name: "Test Source",
+        destination_name: "Test Destination",
+      },
+    ],
+  });
+  return result.data;
+}
+
+export async function createTestCurrency(
+  client: FireflyClient,
+  code?: string
+): Promise<CreatedCurrency> {
+  const currencyCode = code ?? `T${Date.now().toString().slice(-4)}`;
+  const result = await client.post<{ data: { id: string; attributes: Record<string, unknown> } }>("/currencies", {
+    code: currencyCode,
+    name: `Test Currency ${currencyCode}`,
+    symbol: `¤${currencyCode.slice(-2)}`,
+    decimal_places: 2,
+    enabled: false,
+  });
+  return { id: result.data.id, code: currencyCode, attributes: result.data.attributes };
+}
+
 export interface CleanupResources {
   accounts?: number[];
   transactions?: number[];
@@ -174,6 +223,8 @@ export interface CleanupResources {
   budgets?: number[];
   piggyBanks?: number[];
   bills?: number[];
+  recurrences?: number[];
+  currencies?: string[];
 }
 
 export async function cleanup(
@@ -237,6 +288,26 @@ export async function cleanup(
     for (const id of resources.bills) {
       try {
         await client.delete(`/bills/${id}`);
+      } catch (e) {
+        errors.push(e as Error);
+      }
+    }
+  }
+
+  if (resources.recurrences) {
+    for (const id of resources.recurrences) {
+      try {
+        await client.delete(`/recurrences/${id}`);
+      } catch (e) {
+        errors.push(e as Error);
+      }
+    }
+  }
+
+  if (resources.currencies) {
+    for (const code of resources.currencies) {
+      try {
+        await client.delete(`/currencies/${encodeURIComponent(code)}`);
       } catch (e) {
         errors.push(e as Error);
       }
