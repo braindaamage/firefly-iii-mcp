@@ -109,6 +109,61 @@ export async function createTestCategory(
   return result.data;
 }
 
+export interface CreatedBudget {
+  id: string;
+  attributes: Record<string, unknown>;
+}
+
+export interface CreatedPiggyBank {
+  id: string;
+  attributes: Record<string, unknown>;
+}
+
+export interface CreatedBill {
+  id: string;
+  attributes: Record<string, unknown>;
+}
+
+export async function createTestBudget(
+  client: FireflyClient,
+  name?: string
+): Promise<CreatedBudget> {
+  const result = await client.post<SingleItemResponse>("/budgets", {
+    name: name ?? `Test Budget ${Date.now()}`,
+    active: true,
+  });
+  return result.data;
+}
+
+export async function createTestPiggyBank(
+  client: FireflyClient,
+  accountId: string,
+  name?: string
+): Promise<CreatedPiggyBank> {
+  const result = await client.post<SingleItemResponse>("/piggy-banks", {
+    name: name ?? `Test Piggy Bank ${Date.now()}`,
+    account_id: accountId,
+    target_amount: "500.00",
+  });
+  return result.data;
+}
+
+export async function createTestBill(
+  client: FireflyClient,
+  name?: string
+): Promise<CreatedBill> {
+  const result = await client.post<SingleItemResponse>("/bills", {
+    name: name ?? `Test Bill ${Date.now()}`,
+    amount_min: "10.00",
+    amount_max: "50.00",
+    date: new Date().toISOString().split("T")[0],
+    repeat_freq: "monthly",
+    currency_code: "EUR",
+    active: true,
+  });
+  return result.data;
+}
+
 // ─── Cleanup ──────────────────────────────────────────────────────────────────
 
 export interface CleanupResources {
@@ -116,6 +171,9 @@ export interface CleanupResources {
   transactions?: number[];
   categories?: number[];
   tags?: string[];
+  budgets?: number[];
+  piggyBanks?: number[];
+  bills?: number[];
 }
 
 export async function cleanup(
@@ -149,6 +207,36 @@ export async function cleanup(
     for (const tag of resources.tags) {
       try {
         await client.delete(`/tags/${encodeURIComponent(tag)}`);
+      } catch (e) {
+        errors.push(e as Error);
+      }
+    }
+  }
+
+  if (resources.budgets) {
+    for (const id of resources.budgets) {
+      try {
+        await client.delete(`/budgets/${id}`);
+      } catch (e) {
+        errors.push(e as Error);
+      }
+    }
+  }
+
+  if (resources.piggyBanks) {
+    for (const id of resources.piggyBanks) {
+      try {
+        await client.delete(`/piggy-banks/${id}`);
+      } catch (e) {
+        errors.push(e as Error);
+      }
+    }
+  }
+
+  if (resources.bills) {
+    for (const id of resources.bills) {
+      try {
+        await client.delete(`/bills/${id}`);
       } catch (e) {
         errors.push(e as Error);
       }
