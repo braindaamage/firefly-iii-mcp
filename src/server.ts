@@ -137,6 +137,24 @@ import {
   exchangeRatesListAnnotations, exchangeRatesGetAnnotations, exchangeRatesCreateAnnotations,
 } from "./tools/currencies.js";
 
+import {
+  SearchTransactionsSchema, SearchAccountsSchema,
+  handleSearchTransactions, handleSearchAccounts,
+  searchTransactionsAnnotations, searchAccountsAnnotations,
+} from "./tools/search.js";
+
+import {
+  AutocompleteAccountsSchema, AutocompleteCategoriesSchema, AutocompleteTagsSchema,
+  AutocompleteBudgetsSchema, AutocompleteBillsSchema, AutocompleteCurrenciesSchema,
+  AutocompletePiggyBanksSchema, AutocompleteRulesSchema, AutocompleteDescriptionsSchema,
+  handleAutocompleteAccounts, handleAutocompleteCategories, handleAutocompleteTags,
+  handleAutocompleteBudgets, handleAutocompleteBills, handleAutocompleteCurrencies,
+  handleAutocompletePiggyBanks, handleAutocompleteRules, handleAutocompleteDescriptions,
+  autocompleteAccountsAnnotations, autocompleteCategoriesAnnotations, autocompleteTagsAnnotations,
+  autocompleteBudgetsAnnotations, autocompleteBillsAnnotations, autocompleteCurrenciesAnnotations,
+  autocompletePiggyBanksAnnotations, autocompleteRulesAnnotations, autocompleteDescriptionsAnnotations,
+} from "./tools/autocomplete.js";
+
 export function createMcpServer(config: AppConfig): McpServer {
   const client = new FireflyClient(config.FIREFLY_BASE_URL, config.FIREFLY_API_TOKEN, {
     timeout: config.FIREFLY_API_TIMEOUT,
@@ -145,7 +163,7 @@ export function createMcpServer(config: AppConfig): McpServer {
 
   const server = new McpServer({
     name: "firefly-iii-mcp",
-    version: "0.5.0",
+    version: "0.6.0",
   });
 
   // ─── Accounts ───────────────────────────────────────────────────────────────
@@ -350,6 +368,29 @@ export function createMcpServer(config: AppConfig): McpServer {
   server.tool("exchange_rates_list", "List stored exchange rates.", ExchangeRatesListSchema.shape, exchangeRatesListAnnotations, async (p) => handleExchangeRatesList(client, p));
   server.tool("exchange_rates_get", "Get the exchange rate between two currencies on a given date.", ExchangeRatesGetSchema.shape, exchangeRatesGetAnnotations, async (p) => handleExchangeRatesGet(client, p));
   server.tool("exchange_rates_create", "Store an exchange rate between two currencies.", ExchangeRatesCreateSchema.shape, exchangeRatesCreateAnnotations, async (p) => handleExchangeRatesCreate(client, p));
+
+  // ─── Search ───────────────────────────────────────────────────────────────────
+
+  server.tool(
+    "search_transactions",
+    "Search transactions using a query string. Supports operators: account_is:<name>, source_account_contains:<text>, destination_account_contains:<text>, amount_is:<n>, amount_more:<n>, amount_less:<n>, date_is:<YYYY-MM-DD>, date_before:<YYYY-MM-DD>, date_after:<YYYY-MM-DD>, description_contains:<text>, description_starts:<text>, category_is:<name>, budget_is:<name>, tag_is:<name>, has_any_category:true/false, has_any_budget:true/false, has_any_tag:true/false, has_attachments:true/false. Prefix with - to negate.",
+    SearchTransactionsSchema.shape,
+    searchTransactionsAnnotations,
+    async (p) => handleSearchTransactions(client, p)
+  );
+  server.tool("search_accounts", "Search accounts by name. Optionally filter by type (asset, expense, revenue, liability, cash).", SearchAccountsSchema.shape, searchAccountsAnnotations, async (p) => handleSearchAccounts(client, p));
+
+  // ─── Autocomplete ─────────────────────────────────────────────────────────────
+
+  server.tool("autocomplete_accounts", "Get account name suggestions for a partial query. Useful for finding account IDs.", AutocompleteAccountsSchema.shape, autocompleteAccountsAnnotations, async (p) => handleAutocompleteAccounts(client, p));
+  server.tool("autocomplete_categories", "Get category name suggestions for a partial query.", AutocompleteCategoriesSchema.shape, autocompleteCategoriesAnnotations, async (p) => handleAutocompleteCategories(client, p));
+  server.tool("autocomplete_tags", "Get tag suggestions for a partial query.", AutocompleteTagsSchema.shape, autocompleteTagsAnnotations, async (p) => handleAutocompleteTags(client, p));
+  server.tool("autocomplete_budgets", "Get budget name suggestions for a partial query.", AutocompleteBudgetsSchema.shape, autocompleteBudgetsAnnotations, async (p) => handleAutocompleteBudgets(client, p));
+  server.tool("autocomplete_bills", "Get bill name suggestions for a partial query.", AutocompleteBillsSchema.shape, autocompleteBillsAnnotations, async (p) => handleAutocompleteBills(client, p));
+  server.tool("autocomplete_currencies", "Get currency suggestions for a partial query.", AutocompleteCurrenciesSchema.shape, autocompleteCurrenciesAnnotations, async (p) => handleAutocompleteCurrencies(client, p));
+  server.tool("autocomplete_piggy_banks", "Get piggy bank name suggestions for a partial query.", AutocompletePiggyBanksSchema.shape, autocompletePiggyBanksAnnotations, async (p) => handleAutocompletePiggyBanks(client, p));
+  server.tool("autocomplete_rules", "Get rule name suggestions for a partial query.", AutocompleteRulesSchema.shape, autocompleteRulesAnnotations, async (p) => handleAutocompleteRules(client, p));
+  server.tool("autocomplete_descriptions", "Get transaction description suggestions for a partial query.", AutocompleteDescriptionsSchema.shape, autocompleteDescriptionsAnnotations, async (p) => handleAutocompleteDescriptions(client, p));
 
   return server;
 }
