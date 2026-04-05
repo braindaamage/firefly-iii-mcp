@@ -16,27 +16,16 @@ export function getTestConfig(): TestConfig {
   };
 }
 
-// Minimal types for test helpers
-interface AccountResponse {
+// ─── Response shapes ──────────────────────────────────────────────────────────
+
+interface SingleItemResponse {
   data: {
     id: string;
     attributes: Record<string, unknown>;
   };
 }
 
-interface TransactionResponse {
-  data: {
-    id: string;
-    attributes: Record<string, unknown>;
-  };
-}
-
-interface CategoryResponse {
-  data: {
-    id: string;
-    attributes: Record<string, unknown>;
-  };
-}
+// ─── Public resource types ────────────────────────────────────────────────────
 
 export interface CreatedAccount {
   id: string;
@@ -53,6 +42,8 @@ export interface CreatedCategory {
   attributes: Record<string, unknown>;
 }
 
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+
 export async function createTestAccount(
   client: FireflyClient,
   overrides?: Record<string, unknown>
@@ -64,13 +55,31 @@ export async function createTestAccount(
     currency_code: "EUR",
     ...overrides,
   };
-  const result = await client.post<AccountResponse>("/accounts", payload);
+  const result = await client.post<SingleItemResponse>("/accounts", payload);
   return result.data;
+}
+
+export interface CreateTestTransactionOverrides {
+  type?: string;
+  date?: string;
+  amount?: string;
+  description?: string;
+  source_id?: string;
+  source_name?: string;
+  destination_id?: string;
+  destination_name?: string;
+  category_name?: string;
+  budget_id?: string;
+  tags?: string[];
+  notes?: string;
+  currency_code?: string;
+  foreign_amount?: string;
+  foreign_currency_code?: string;
 }
 
 export async function createTestTransaction(
   client: FireflyClient,
-  overrides?: Record<string, unknown>
+  overrides?: CreateTestTransactionOverrides
 ): Promise<CreatedTransaction> {
   const payload = {
     transactions: [
@@ -85,7 +94,7 @@ export async function createTestTransaction(
       },
     ],
   };
-  const result = await client.post<TransactionResponse>("/transactions", payload);
+  const result = await client.post<SingleItemResponse>("/transactions", payload);
   return result.data;
 }
 
@@ -96,9 +105,11 @@ export async function createTestCategory(
   const payload = {
     name: name ?? `Test Category ${Date.now()}`,
   };
-  const result = await client.post<CategoryResponse>("/categories", payload);
+  const result = await client.post<SingleItemResponse>("/categories", payload);
   return result.data;
 }
+
+// ─── Cleanup ──────────────────────────────────────────────────────────────────
 
 export interface CleanupResources {
   accounts?: number[];
@@ -113,16 +124,7 @@ export async function cleanup(
 ): Promise<void> {
   const errors: Error[] = [];
 
-  if (resources.accounts) {
-    for (const id of resources.accounts) {
-      try {
-        await client.delete(`/accounts/${id}`);
-      } catch (e) {
-        errors.push(e as Error);
-      }
-    }
-  }
-
+  // Delete transactions before accounts (FK constraints)
   if (resources.transactions) {
     for (const id of resources.transactions) {
       try {
@@ -147,6 +149,16 @@ export async function cleanup(
     for (const tag of resources.tags) {
       try {
         await client.delete(`/tags/${tag}`);
+      } catch (e) {
+        errors.push(e as Error);
+      }
+    }
+  }
+
+  if (resources.accounts) {
+    for (const id of resources.accounts) {
+      try {
+        await client.delete(`/accounts/${id}`);
       } catch (e) {
         errors.push(e as Error);
       }
