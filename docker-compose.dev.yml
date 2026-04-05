@@ -1,0 +1,69 @@
+services:
+  firefly-db:
+    image: mariadb:lts
+    environment:
+      MYSQL_ROOT_PASSWORD: firefly_root
+      MYSQL_DATABASE: firefly
+      MYSQL_USER: firefly
+      MYSQL_PASSWORD: firefly
+    volumes:
+      - firefly-db-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  firefly-iii:
+    image: fireflyiii/core:latest
+    depends_on:
+      firefly-db:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+    environment:
+      APP_ENV: local
+      APP_DEBUG: "true"
+      APP_KEY: SomeRandomStringOf32CharsExactly
+      APP_URL: http://localhost:8080
+      DB_CONNECTION: mysql
+      DB_HOST: firefly-db
+      DB_PORT: 3306
+      DB_DATABASE: firefly
+      DB_USERNAME: firefly
+      DB_PASSWORD: firefly
+      TRUSTED_PROXIES: "**"
+      DEFAULT_LANGUAGE: en_US
+      DEFAULT_LOCALE: equal
+      TZ: UTC
+    volumes:
+      - firefly-upload:/var/www/html/storage/upload
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 30s
+
+  firefly-mcp:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      firefly-iii:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    environment:
+      FIREFLY_BASE_URL: http://firefly-iii:8080
+      FIREFLY_API_TOKEN: ${FIREFLY_API_TOKEN}
+      MCP_AUTH_TOKEN: dev-token
+      TRANSPORT: http
+      PORT: 3000
+      LOG_LEVEL: debug
+    volumes:
+      - ./src:/app/src
+
+volumes:
+  firefly-db-data:
+  firefly-upload:

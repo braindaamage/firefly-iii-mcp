@@ -1,0 +1,12 @@
+services:
+  firefly-mcp:
+    build: .
+    ports:
+      - "${PORT:-3000}:3000"
+    environment:
+      - FIREFLY_BASE_URL=${FIREFLY_BASE_URL}
+      - FIREFLY_API_TOKEN=${FIREFLY_API_TOKEN}
+      - MCP_AUTH_TOKEN=${MCP_AUTH_TOKEN}
+      - TRANSPORT=http
+      - PORT=3000
+    restart: unless-stopped
