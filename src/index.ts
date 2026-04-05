@@ -1,25 +1,26 @@
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import express from "express";
-import { appConfig } from "./config.js";
+import express, { type Express } from "express";
+import { appConfig, type AppConfig } from "./config.js";
 import { createMcpServer } from "./server.js";
 import { createAuthMiddleware } from "./auth.js";
 
-async function main() {
-  const server = createMcpServer(appConfig);
-
-  if (appConfig.TRANSPORT === "stdio") {
-    const transport = new StdioServerTransport();
-    await server.connect(transport);
-    console.error("[firefly-iii-mcp] Running in stdio mode");
-    return;
-  }
-
-  // HTTP mode (Streamable HTTP)
+export function createHttpApp(config: AppConfig): Express {
+  const server = createMcpServer(config);
   const app = express();
-  app.use(express.json());
-  app.use(createAuthMiddleware(appConfig.MCP_AUTH_TOKEN));
 
+  // 1. JSON parsing
+  app.use(express.json());
+
+  // 2. Health check (NO auth required)
+  app.get("/health", (_req, res) => {
+    res.json({ status: "ok", version: "1.0.0" });
+  });
+
+  // 3. Auth middleware (applies only to routes registered AFTER this line)
+  app.use(createAuthMiddleware(config.MCP_AUTH_TOKEN));
+
+  // 4. MCP routes (auth required)
   app.post("/mcp", async (req, res) => {
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined, // stateless
@@ -38,9 +39,20 @@ async function main() {
     });
   });
 
-  app.get("/health", (_req, res) => {
-    res.json({ status: "ok", version: "1.0.0" });
-  });
+  return app;
+}
+
+async function main() {
+  if (appConfig.TRANSPORT === "stdio") {
+    const server = createMcpServer(appConfig);
+    const transport = new StdioServerTransport();
+    await server.connect(transport);
+    console.error("[firefly-iii-mcp] Running in stdio mode");
+    return;
+  }
+
+  // HTTP mode (Streamable HTTP)
+  const app = createHttpApp(appConfig);
 
   const { PORT, HOST } = appConfig;
   app.listen(PORT, HOST, () => {
@@ -49,7 +61,10 @@ async function main() {
   });
 }
 
-main().catch((err) => {
-  console.error("[firefly-iii-mcp] Fatal error:", err);
-  process.exit(1);
-});
+const isMainModule = import.meta.url === new URL(process.argv[1], "file://").href;
+if (isMainModule) {
+  main().catch((err) => {
+    console.error("[firefly-iii-mcp] Fatal error:", err);
+    process.exit(1);
+  });
+}
