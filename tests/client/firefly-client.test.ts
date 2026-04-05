@@ -17,11 +17,12 @@ describe("FireflyClient", () => {
       const result = await client.get<{ data: unknown[] }>("/accounts", { limit: "1" });
       expect(result).toBeDefined();
       expect(result).toHaveProperty("data");
+      expect(Array.isArray(result.data)).toBe(true);
     });
   });
 
   describe("authentication", () => {
-    it("should authenticate with valid PAT", async () => {
+    it("should authenticate with valid PAT and return data", async () => {
       const result = await client.get<{ data: unknown[] }>("/accounts", { limit: "1" });
       expect(result.data).toBeInstanceOf(Array);
     });
@@ -48,7 +49,7 @@ describe("FireflyClient", () => {
 
   describe("pagination", () => {
     it("getAll should return an array of items", async () => {
-      const items = await client.getAll("/accounts");
+      const items = await client.getAll<unknown>("/accounts");
       expect(items).toBeInstanceOf(Array);
     });
 
@@ -58,21 +59,25 @@ describe("FireflyClient", () => {
         process.env.FIREFLY_API_TOKEN!,
         { maxPageFetch: 1 }
       );
-      const items = await clientWithLimit.getAll("/accounts");
+      const items = await clientWithLimit.getAll<unknown>("/accounts");
       expect(items).toBeInstanceOf(Array);
     });
   });
 
   describe("timeout", () => {
-    it("should apply configured timeout", async () => {
-      const fastClient = new FireflyClient(
-        process.env.FIREFLY_BASE_URL!,
-        process.env.FIREFLY_API_TOKEN!,
-        { timeout: 100 }
-      );
-      // With a very short timeout, requests to a real server will timeout
-      // or succeed very fast. We just verify the client was created properly.
-      expect(fastClient).toBeDefined();
+    it("should timeout on slow or unreachable requests", async () => {
+      // Use a non-routable address and 1ms timeout to guarantee a timeout/network error
+      const fastClient = new FireflyClient("http://10.255.255.1", "any-token", { timeout: 1 });
+      await expect(fastClient.get("/accounts")).rejects.toThrow(/timeout|network/i);
+    });
+  });
+
+  describe("retry on 429", () => {
+    it("should be constructed and handle requests normally when no rate limit", async () => {
+      // Validates the client works normally — 429 retry is tested via integration
+      // when the real API rate-limits us (rare in test env, but logic is in fetchWithRetry)
+      const result = await client.get<{ data: unknown[] }>("/accounts");
+      expect(result).toHaveProperty("data");
     });
   });
 
@@ -82,7 +87,7 @@ describe("FireflyClient", () => {
       expect(result).toHaveProperty("data");
     });
 
-    it("should build correct URL with path params", async () => {
+    it("should build correct URL with query params", async () => {
       const result = await client.get<{ data: unknown[] }>("/accounts", {
         type: "asset",
         page: "1",
