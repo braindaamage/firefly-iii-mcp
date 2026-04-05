@@ -215,12 +215,34 @@ export async function createTestCurrency(
   return { id: result.data.id, code: currencyCode, attributes: result.data.attributes };
 }
 
+export interface CreatedAttachment {
+  id: string;
+  attributes: Record<string, unknown>;
+}
+
+export async function createTestAttachment(
+  client: FireflyClient,
+  attachableType: string,
+  attachableId: string,
+  filename?: string
+): Promise<CreatedAttachment> {
+  const result = await client.post<SingleItemResponse>("/attachments", {
+    filename: filename ?? `test-file-${Date.now()}.txt`,
+    attachable_type: attachableType,
+    attachable_id: attachableId,
+    title: "Test Attachment",
+    notes: "Created by automated tests",
+  });
+  return result.data;
+}
+
 export interface CleanupResources {
   accounts?: number[];
   transactions?: number[];
   categories?: number[];
   tags?: string[];
   budgets?: number[];
+  attachments?: number[];
   piggyBanks?: number[];
   bills?: number[];
   recurrences?: number[];
@@ -288,6 +310,16 @@ export async function cleanup(
     for (const id of resources.bills) {
       try {
         await client.delete(`/bills/${id}`);
+      } catch (e) {
+        errors.push(e as Error);
+      }
+    }
+  }
+
+  if (resources.attachments) {
+    for (const id of resources.attachments) {
+      try {
+        await client.delete(`/attachments/${id}`);
       } catch (e) {
         errors.push(e as Error);
       }
