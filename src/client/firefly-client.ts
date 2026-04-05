@@ -186,6 +186,39 @@ export class FireflyClient {
     await this.handleResponse<void>(response, url);
   }
 
+  async postRaw(path: string, body: Buffer, contentType: string): Promise<void> {
+    const url = this.buildUrl(path);
+    logger.debug(`POST (raw) ${url}`);
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${this.token}`,
+      Accept: "application/vnd.api+json",
+      "Content-Type": contentType,
+    };
+    const response = await this.fetchWithRetry(url, {
+      method: "POST",
+      headers,
+      body,
+    });
+    await this.handleResponse<void>(response, url);
+  }
+
+  async getRaw(path: string): Promise<Buffer> {
+    const url = this.buildUrl(path);
+    logger.debug(`GET (raw) ${url}`);
+    const response = await this.fetchWithRetry(url, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${this.token}`,
+        Accept: "*/*",
+      },
+    });
+    if (!response.ok) {
+      await this.handleResponse<void>(response, url);
+    }
+    const arrayBuffer = await response.arrayBuffer();
+    return Buffer.from(arrayBuffer);
+  }
+
   async getAll<T>(path: string, params?: Record<string, string>): Promise<T[]> {
     const allItems: T[] = [];
     let page = 1;

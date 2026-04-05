@@ -9,7 +9,7 @@ import {
   handleAttachmentsUpload,
   handleAttachmentsDownload,
 } from "../../src/tools/attachments.js";
-import { createTestTransaction, createTestAttachment, cleanup } from "../helpers.js";
+import { createTestAttachment, cleanup } from "../helpers.js";
 
 describe("attachments tools", () => {
   let client: FireflyClient;
