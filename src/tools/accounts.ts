@@ -2,15 +2,15 @@ import { z } from "zod";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { FireflyClient } from "../client/firefly-client.js";
 
-const AccountsListSchema = z.object({
+export const AccountsListSchema = z.object({
   type: z
-    .enum(["asset", "expense", "revenue", "liability", "cash", "liabilities"])
+    .enum(["asset", "expense", "revenue", "liability", "cash"])
     .optional()
     .describe("Filter accounts by type"),
   page: z.number().int().positive().optional().describe("Page number"),
 });
 
-type AccountsListParams = z.infer<typeof AccountsListSchema>;
+export type AccountsListParams = z.infer<typeof AccountsListSchema>;
 
 interface AccountAttributes {
   name: string;
@@ -18,7 +18,6 @@ interface AccountAttributes {
   currency_code?: string;
   currency_symbol?: string;
   current_balance?: string;
-  iban?: string;
   active?: boolean;
 }
 
@@ -73,16 +72,12 @@ export async function handleAccountsList(
       const { name, type, currency_code, currency_symbol, current_balance } = acc.attributes;
       const currency = currency_symbol ?? currency_code ?? "";
       const balance = current_balance ?? "0.00";
-      lines.push(
-        `${i + 1}. [ID: ${acc.id}] ${name} (${type}) - ${currency} ${balance}`
-      );
+      lines.push(`${i + 1}. [ID: ${acc.id}] ${name} (${type}) - ${currency} ${balance}`);
     }
 
     if (pagination && pagination.current_page < pagination.total_pages) {
       lines.push("");
-      lines.push(
-        `Use page=${pagination.current_page + 1} to see more accounts.`
-      );
+      lines.push(`Use page=${pagination.current_page + 1} to see more accounts.`);
     }
 
     return {
@@ -97,31 +92,10 @@ export async function handleAccountsList(
   }
 }
 
-export const accountsListTool = {
-  name: "accounts_list",
-  description:
-    "List accounts from Firefly III. Optionally filter by account type (asset, expense, revenue, liability, cash).",
-  inputSchema: {
-    type: "object" as const,
-    properties: {
-      type: {
-        type: "string",
-        enum: ["asset", "expense", "revenue", "liability", "cash", "liabilities"],
-        description: "Filter by account type",
-      },
-      page: {
-        type: "number",
-        description: "Page number for pagination (default: 1)",
-      },
-    },
-  },
-  annotations: {
-    title: "List Accounts",
-    readOnlyHint: true,
-    destructiveHint: false,
-    idempotentHint: true,
-    openWorldHint: true,
-  },
+export const accountsListToolAnnotations = {
+  title: "List Accounts",
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: true,
 };
-
-export { AccountsListSchema };

@@ -1,6 +1,10 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { FireflyClient } from "./client/firefly-client.js";
-import { accountsListTool, handleAccountsList, AccountsListSchema } from "./tools/accounts.js";
+import {
+  handleAccountsList,
+  AccountsListSchema,
+  accountsListToolAnnotations,
+} from "./tools/accounts.js";
 import type { AppConfig } from "./config.js";
 
 export function createMcpServer(config: AppConfig): McpServer {
@@ -14,11 +18,11 @@ export function createMcpServer(config: AppConfig): McpServer {
     version: "0.1.0",
   });
 
-  // Register accounts_list tool
   server.tool(
-    accountsListTool.name,
-    accountsListTool.description,
+    "accounts_list",
+    "List accounts from Firefly III. Optionally filter by account type (asset, expense, revenue, liability, cash).",
     AccountsListSchema.shape,
+    accountsListToolAnnotations,
     async (params) => {
       return handleAccountsList(client, params);
     }

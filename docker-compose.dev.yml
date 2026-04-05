@@ -46,9 +46,9 @@ services:
       start_period: 30s
 
   firefly-mcp:
-    build:
-      context: .
-      dockerfile: Dockerfile
+    image: node:22-alpine
+    working_dir: /app
+    command: npx tsx watch src/index.ts
     depends_on:
       firefly-iii:
         condition: service_healthy
@@ -62,7 +62,8 @@ services:
       PORT: 3000
       LOG_LEVEL: debug
     volumes:
-      - ./src:/app/src
+      - .:/app
+      - /app/node_modules
 
 volumes:
   firefly-db-data:

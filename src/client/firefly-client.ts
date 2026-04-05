@@ -1,3 +1,5 @@
+import { logger } from "../logger.js";
+
 export interface FireflyClientOptions {
   timeout?: number;
   maxPageFetch?: number;
@@ -16,6 +18,9 @@ interface PaginatedResponse<T> {
   };
 }
 
+const MAX_RETRIES = 3;
+const RETRY_BASE_MS = 1000;
+
 export class FireflyClient {
   private readonly baseUrl: string;
   private readonly token: string;
@@ -23,7 +28,6 @@ export class FireflyClient {
   private readonly maxPageFetch: number;
 
   constructor(baseUrl: string, token: string, options: FireflyClientOptions = {}) {
-    // Remove trailing slash
     this.baseUrl = baseUrl.replace(/\/$/, "");
     this.token = token;
     this.timeout = options.timeout ?? 30000;
@@ -41,12 +45,15 @@ export class FireflyClient {
     return url.toString();
   }
 
-  private buildHeaders(): Record<string, string> {
-    return {
+  private buildHeaders(includeContentType = false): Record<string, string> {
+    const headers: Record<string, string> = {
       Authorization: `Bearer ${this.token}`,
       Accept: "application/vnd.api+json",
-      "Content-Type": "application/json",
     };
+    if (includeContentType) {
+      headers["Content-Type"] = "application/json";
+    }
+    return headers;
   }
 
   private async fetchWithTimeout(url: string, init: RequestInit): Promise<Response> {
@@ -60,24 +67,47 @@ export class FireflyClient {
       if (error instanceof Error && error.name === "AbortError") {
         throw new Error(`Request timed out after ${this.timeout}ms: ${url}`);
       }
-      throw new Error(`Network error: ${error instanceof Error ? error.message : String(error)}`);
+      throw new Error(
+        `Network error: ${error instanceof Error ? error.message : String(error)}`
+      );
     } finally {
       clearTimeout(timeoutId);
+    }
+  }
+
+  private async fetchWithRetry(url: string, init: RequestInit): Promise<Response> {
+    let attempt = 0;
+
+    while (true) {
+      const response = await this.fetchWithTimeout(url, init);
+
+      if (response.status !== 429 || attempt >= MAX_RETRIES - 1) {
+        return response;
+      }
+
+      attempt++;
+      const retryAfterHeader = response.headers.get("Retry-After");
+      const retryAfterMs = retryAfterHeader
+        ? parseInt(retryAfterHeader, 10) * 1000
+        : RETRY_BASE_MS * Math.pow(2, attempt - 1);
+
+      logger.warn(
+        `Rate limit hit (429). Retry ${attempt}/${MAX_RETRIES - 1} in ${retryAfterMs}ms. URL: ${url}`
+      );
+      await sleep(retryAfterMs);
     }
   }
 
   private async handleResponse<T>(response: Response, url: string): Promise<T> {
     if (response.ok) {
       if (response.status === 204) {
-        return undefined as T;
+        return undefined as unknown as T;
       }
-      const data = await response.json();
-      return data as T;
+      const data = (await response.json()) as T;
+      return data;
     }
 
-    let errorMessage: string;
     let errorBody: unknown;
-
     try {
       errorBody = await response.json();
     } catch {
@@ -85,6 +115,7 @@ export class FireflyClient {
     }
 
     const status = response.status;
+    let errorMessage: string;
 
     if (status === 401) {
       errorMessage = `Authentication failed (401): Invalid or expired token. URL: ${url}`;
@@ -97,7 +128,7 @@ export class FireflyClient {
           : JSON.stringify(errorBody);
       errorMessage = `Validation failed (422): ${detail}. URL: ${url}`;
     } else if (status === 429) {
-      errorMessage = `Rate limit exceeded (429). URL: ${url}`;
+      errorMessage = `Rate limit exceeded (429) after ${MAX_RETRIES} attempts. URL: ${url}`;
     } else if (status >= 500) {
       errorMessage = `Server error (${status}). URL: ${url}`;
     } else {
@@ -109,18 +140,20 @@ export class FireflyClient {
 
   async get<T>(path: string, params?: Record<string, string>): Promise<T> {
     const url = this.buildUrl(path, params);
-    const response = await this.fetchWithTimeout(url, {
+    logger.debug(`GET ${url}`);
+    const response = await this.fetchWithRetry(url, {
       method: "GET",
-      headers: this.buildHeaders(),
+      headers: this.buildHeaders(false),
     });
     return this.handleResponse<T>(response, url);
   }
 
   async post<T>(path: string, body: unknown): Promise<T> {
     const url = this.buildUrl(path);
-    const response = await this.fetchWithTimeout(url, {
+    logger.debug(`POST ${url}`);
+    const response = await this.fetchWithRetry(url, {
       method: "POST",
-      headers: this.buildHeaders(),
+      headers: this.buildHeaders(true),
       body: JSON.stringify(body),
     });
     return this.handleResponse<T>(response, url);
@@ -128,9 +161,10 @@ export class FireflyClient {
 
   async put<T>(path: string, body: unknown): Promise<T> {
     const url = this.buildUrl(path);
-    const response = await this.fetchWithTimeout(url, {
+    logger.debug(`PUT ${url}`);
+    const response = await this.fetchWithRetry(url, {
       method: "PUT",
-      headers: this.buildHeaders(),
+      headers: this.buildHeaders(true),
       body: JSON.stringify(body),
     });
     return this.handleResponse<T>(response, url);
@@ -138,9 +172,10 @@ export class FireflyClient {
 
   async delete(path: string): Promise<void> {
     const url = this.buildUrl(path);
-    const response = await this.fetchWithTimeout(url, {
+    logger.debug(`DELETE ${url}`);
+    const response = await this.fetchWithRetry(url, {
       method: "DELETE",
-      headers: this.buildHeaders(),
+      headers: this.buildHeaders(false),
     });
     await this.handleResponse<void>(response, url);
   }
@@ -165,4 +200,8 @@ export class FireflyClient {
 
     return allItems;
   }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
