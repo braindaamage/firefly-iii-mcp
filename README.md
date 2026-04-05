@@ -144,6 +144,7 @@ docker run -d \
   -e FIREFLY_BASE_URL=http://your-firefly-host:8080 \
   -e FIREFLY_API_TOKEN=your-token \
   -e MCP_AUTH_TOKEN=your-mcp-secret \
+  -e LOG_LEVEL=info \
   firefly-iii-mcp
 ```
 
