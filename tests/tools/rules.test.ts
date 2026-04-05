@@ -36,7 +36,7 @@ describe("rules tools", () => {
       active: true,
     });
     expect(groupResult.isError).toBeFalsy();
-    const groupMatch = groupResult.content[0].text.match(/ID[:\s]+(\d+)/i);
+    const groupMatch = groupResult.content[0].text.match(/\*\*ID:\*\*\s*(\d+)/);
     testRuleGroupId = groupMatch?.[1] ?? "";
 
     // Create a rule for use across tests
@@ -55,7 +55,7 @@ describe("rules tools", () => {
       ],
     });
     expect(ruleResult.isError).toBeFalsy();
-    const ruleMatch = ruleResult.content[0].text.match(/ID[:\s]+(\d+)/i);
+    const ruleMatch = ruleResult.content[0].text.match(/\*\*ID:\*\*\s*(\d+)/);
     testRuleId = ruleMatch?.[1] ?? "";
   });
 
@@ -107,7 +107,7 @@ describe("rules tools", () => {
       expect(result.content[0].text).toMatch(/created|ID/i);
 
       // Cleanup
-      const match = result.content[0].text.match(/ID[:\s]+(\d+)/i);
+      const match = result.content[0].text.match(/\*\*ID:\*\*\s*(\d+)/);
       if (match) await handleRuleGroupsDelete(client, { id: match[1] }).catch(() => {});
     });
   });
@@ -204,7 +204,7 @@ describe("rules tools", () => {
       expect(result.isError).toBeFalsy();
       expect(result.content[0].text).toMatch(/created|ID/i);
 
-      const match = result.content[0].text.match(/ID[:\s]+(\d+)/i);
+      const match = result.content[0].text.match(/\*\*ID:\*\*\s*(\d+)/);
       if (match) await handleRulesDelete(client, { id: match[1] }).catch(() => {});
     });
 
@@ -262,7 +262,7 @@ describe("rules tools", () => {
         actions: [{ type: "set_category", value: "X", active: true, stop_processing: false }],
       });
       expect(createResult.isError).toBeFalsy();
-      const match = createResult.content[0].text.match(/ID[:\s]+(\d+)/i);
+      const match = createResult.content[0].text.match(/\*\*ID:\*\*\s*(\d+)/);
       const tempId = match?.[1] ?? "";
 
       const result = await handleRulesDelete(client, { id: tempId });
@@ -283,7 +283,7 @@ describe("rules tools", () => {
         active: true,
       });
       expect(createResult.isError).toBeFalsy();
-      const match = createResult.content[0].text.match(/ID[:\s]+(\d+)/i);
+      const match = createResult.content[0].text.match(/\*\*ID:\*\*\s*(\d+)/);
       const tempId = match?.[1] ?? "";
 
       const result = await handleRuleGroupsDelete(client, { id: tempId });

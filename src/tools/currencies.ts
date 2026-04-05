@@ -105,7 +105,9 @@ interface CurrencyResponse {
 interface ExchangeRateAttributes {
   from?: string;
   to?: string;
-  rate?: number;
+  from_currency_code?: string;
+  to_currency_code?: string;
+  rate?: number | string;
   date?: string;
 }
 
@@ -141,9 +143,11 @@ function formatCurrency(currency: CurrencyData): string {
 
 function formatExchangeRate(rate: ExchangeRateData): string {
   const a = rate.attributes;
+  const fromCode = a.from_currency_code ?? a.from ?? "—";
+  const toCode = a.to_currency_code ?? a.to ?? "—";
   const lines = [
-    `**From:** ${a.from ?? "—"}`,
-    `**To:** ${a.to ?? "—"}`,
+    `**From:** ${fromCode}`,
+    `**To:** ${toCode}`,
     `**Rate:** ${a.rate ?? "—"}`,
     `**Date:** ${a.date ?? "—"}`,
   ];
@@ -372,11 +376,17 @@ export async function handleExchangeRatesGet(
   params: ExchangeRatesGetParams
 ): Promise<CallToolResult> {
   try {
-    let path = `/exchange-rates/${encodeURIComponent(params.from)}/${encodeURIComponent(params.to)}`;
-    if (params.date) path += `/${encodeURIComponent(params.date)}`;
+    const path = `/exchange-rates/${encodeURIComponent(params.from)}/${encodeURIComponent(params.to)}`;
+    const q: Record<string, string> = {};
+    if (params.date) q.date = params.date;
 
-    const response = await client.get<ExchangeRateResponse>(path);
-    return { content: [{ type: "text", text: formatExchangeRate(response.data) }] };
+    // v6 returns an array for this endpoint
+    const response = await client.get<ExchangeRatesListResponse>(path, q);
+    const rate = Array.isArray(response.data) ? response.data[0] : response.data as unknown as ExchangeRateData;
+    if (!rate) {
+      return { content: [{ type: "text", text: `No exchange rate found for ${params.from}→${params.to}.` }] };
+    }
+    return { content: [{ type: "text", text: formatExchangeRate(rate) }] };
   } catch (error) {
     return errorResult(`getting exchange rate ${params.from}→${params.to}`, error);
   }
