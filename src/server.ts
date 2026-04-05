@@ -155,6 +155,24 @@ import {
   autocompletePiggyBanksAnnotations, autocompleteRulesAnnotations, autocompleteDescriptionsAnnotations,
 } from "./tools/autocomplete.js";
 
+import {
+  ReportsSummarySchema, ReportsExpenseByCategorySchema, ReportsExpenseByBudgetSchema,
+  ReportsExpenseByAccountSchema, ReportsExpenseByTagSchema, ReportsExpenseByBillSchema,
+  ReportsExpenseTotalSchema, ReportsIncomeByCategorySchema, ReportsIncomeByAccountSchema,
+  ReportsIncomeByTagSchema, ReportsIncomeTotalSchema, ReportsTransferTotalSchema,
+  ChartsAccountOverviewSchema, ChartsBudgetOverviewSchema, ChartsCategoryOverviewSchema,
+  handleReportsSummary, handleReportsExpenseByCategory, handleReportsExpenseByBudget,
+  handleReportsExpenseByAccount, handleReportsExpenseByTag, handleReportsExpenseByBill,
+  handleReportsExpenseTotal, handleReportsIncomeByCategory, handleReportsIncomeByAccount,
+  handleReportsIncomeByTag, handleReportsIncomeTotal, handleReportsTransferTotal,
+  handleChartsAccountOverview, handleChartsBudgetOverview, handleChartsCategoryOverview,
+  reportsSummaryAnnotations, reportsExpenseByCategoryAnnotations, reportsExpenseByBudgetAnnotations,
+  reportsExpenseByAccountAnnotations, reportsExpenseByTagAnnotations, reportsExpenseByBillAnnotations,
+  reportsExpenseTotalAnnotations, reportsIncomeByCategoryAnnotations, reportsIncomeByAccountAnnotations,
+  reportsIncomeByTagAnnotations, reportsIncomeTotalAnnotations, reportsTransferTotalAnnotations,
+  chartsAccountOverviewAnnotations, chartsBudgetOverviewAnnotations, chartsCategoryOverviewAnnotations,
+} from "./tools/reports.js";
+
 export function createMcpServer(config: AppConfig): McpServer {
   const client = new FireflyClient(config.FIREFLY_BASE_URL, config.FIREFLY_API_TOKEN, {
     timeout: config.FIREFLY_API_TIMEOUT,
@@ -163,7 +181,7 @@ export function createMcpServer(config: AppConfig): McpServer {
 
   const server = new McpServer({
     name: "firefly-iii-mcp",
-    version: "0.6.0",
+    version: "0.7.0",
   });
 
   // ─── Accounts ───────────────────────────────────────────────────────────────
@@ -391,6 +409,33 @@ export function createMcpServer(config: AppConfig): McpServer {
   server.tool("autocomplete_piggy_banks", "Get piggy bank name suggestions for a partial query.", AutocompletePiggyBanksSchema.shape, autocompletePiggyBanksAnnotations, async (p) => handleAutocompletePiggyBanks(client, p));
   server.tool("autocomplete_rules", "Get rule name suggestions for a partial query.", AutocompleteRulesSchema.shape, autocompleteRulesAnnotations, async (p) => handleAutocompleteRules(client, p));
   server.tool("autocomplete_descriptions", "Get transaction description suggestions for a partial query.", AutocompleteDescriptionsSchema.shape, autocompleteDescriptionsAnnotations, async (p) => handleAutocompleteDescriptions(client, p));
+
+  // ─── Reports: Summary ─────────────────────────────────────────────────────────
+
+  server.tool("reports_summary", "Get a financial summary for a date range: net worth, balance, income, expenses, bills paid/unpaid.", ReportsSummarySchema.shape, reportsSummaryAnnotations, async (p) => handleReportsSummary(client, p));
+
+  // ─── Reports: Expense Insights ────────────────────────────────────────────────
+
+  server.tool("reports_expense_by_category", "Get expenses grouped by category for a date range.", ReportsExpenseByCategorySchema.shape, reportsExpenseByCategoryAnnotations, async (p) => handleReportsExpenseByCategory(client, p));
+  server.tool("reports_expense_by_budget", "Get expenses grouped by budget for a date range.", ReportsExpenseByBudgetSchema.shape, reportsExpenseByBudgetAnnotations, async (p) => handleReportsExpenseByBudget(client, p));
+  server.tool("reports_expense_by_account", "Get expenses grouped by expense account for a date range.", ReportsExpenseByAccountSchema.shape, reportsExpenseByAccountAnnotations, async (p) => handleReportsExpenseByAccount(client, p));
+  server.tool("reports_expense_by_tag", "Get expenses grouped by tag for a date range.", ReportsExpenseByTagSchema.shape, reportsExpenseByTagAnnotations, async (p) => handleReportsExpenseByTag(client, p));
+  server.tool("reports_expense_by_bill", "Get expenses grouped by bill for a date range.", ReportsExpenseByBillSchema.shape, reportsExpenseByBillAnnotations, async (p) => handleReportsExpenseByBill(client, p));
+  server.tool("reports_expense_total", "Get total expenses for a date range.", ReportsExpenseTotalSchema.shape, reportsExpenseTotalAnnotations, async (p) => handleReportsExpenseTotal(client, p));
+
+  // ─── Reports: Income Insights ─────────────────────────────────────────────────
+
+  server.tool("reports_income_by_category", "Get income grouped by category for a date range.", ReportsIncomeByCategorySchema.shape, reportsIncomeByCategoryAnnotations, async (p) => handleReportsIncomeByCategory(client, p));
+  server.tool("reports_income_by_account", "Get income grouped by revenue account for a date range.", ReportsIncomeByAccountSchema.shape, reportsIncomeByAccountAnnotations, async (p) => handleReportsIncomeByAccount(client, p));
+  server.tool("reports_income_by_tag", "Get income grouped by tag for a date range.", ReportsIncomeByTagSchema.shape, reportsIncomeByTagAnnotations, async (p) => handleReportsIncomeByTag(client, p));
+  server.tool("reports_income_total", "Get total income for a date range.", ReportsIncomeTotalSchema.shape, reportsIncomeTotalAnnotations, async (p) => handleReportsIncomeTotal(client, p));
+  server.tool("reports_transfer_total", "Get total transfers for a date range.", ReportsTransferTotalSchema.shape, reportsTransferTotalAnnotations, async (p) => handleReportsTransferTotal(client, p));
+
+  // ─── Reports: Charts ──────────────────────────────────────────────────────────
+
+  server.tool("charts_account_overview", "Get account balance chart data (time series) for a date range.", ChartsAccountOverviewSchema.shape, chartsAccountOverviewAnnotations, async (p) => handleChartsAccountOverview(client, p));
+  server.tool("charts_budget_overview", "Get budget spending chart data for a date range.", ChartsBudgetOverviewSchema.shape, chartsBudgetOverviewAnnotations, async (p) => handleChartsBudgetOverview(client, p));
+  server.tool("charts_category_overview", "Get category spending chart data for a date range.", ChartsCategoryOverviewSchema.shape, chartsCategoryOverviewAnnotations, async (p) => handleChartsCategoryOverview(client, p));
 
   return server;
 }
