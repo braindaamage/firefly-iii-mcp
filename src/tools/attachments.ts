@@ -16,7 +16,7 @@ export const AttachmentsGetSchema = z.object({
 export const AttachmentsCreateSchema = z.object({
   filename: z.string().describe("Filename for the attachment"),
   attachable_type: z
-    .enum(["Account", "Bill", "Budget", "Category", "PiggyBank", "Tag", "TransactionJournal"])
+    .enum(["Account", "Bill", "Budget", "Category", "PiggyBank", "Tag", "Transaction", "TransactionJournal", "Recurrence"])
     .describe("Type of the attachable resource"),
   attachable_id: z.string().describe("ID of the attachable resource"),
   title: z.string().optional().describe("Optional display title"),

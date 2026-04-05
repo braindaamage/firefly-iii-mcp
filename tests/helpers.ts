@@ -255,6 +255,17 @@ export async function cleanup(
 ): Promise<void> {
   const errors: Error[] = [];
 
+  // Delete attachments before their parent resources
+  if (resources.attachments) {
+    for (const id of resources.attachments) {
+      try {
+        await client.delete(`/attachments/${id}`);
+      } catch (e) {
+        errors.push(e as Error);
+      }
+    }
+  }
+
   // Delete transactions before accounts (FK constraints)
   if (resources.transactions) {
     for (const id of resources.transactions) {
@@ -310,16 +321,6 @@ export async function cleanup(
     for (const id of resources.bills) {
       try {
         await client.delete(`/bills/${id}`);
-      } catch (e) {
-        errors.push(e as Error);
-      }
-    }
-  }
-
-  if (resources.attachments) {
-    for (const id of resources.attachments) {
-      try {
-        await client.delete(`/attachments/${id}`);
       } catch (e) {
         errors.push(e as Error);
       }
