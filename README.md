@@ -48,6 +48,7 @@ All configuration is via environment variables.
 | `FIREFLY_API_TIMEOUT` | No | `30000` | Firefly III API request timeout in milliseconds |
 | `MAX_PAGE_FETCH` | No | `10` | Maximum pages to auto-fetch when listing resources |
 | `LOG_LEVEL` | No | `info` | Log verbosity: `debug`, `info`, `warn`, `error` |
+| `FIREFLY_TOOL_PROFILE` | No | `default` | Tool profile controlling which of the 114 tools are exposed. See [Tool Profiles](#tool-profiles) |
 
 Create a `.env` file for local development:
 
@@ -181,6 +182,93 @@ Services:
 | `firefly-mcp` | `3000` | MCP server (hot-reload via `tsx watch`) |
 
 After startup, open Firefly III at `http://localhost:8080` to create your account and generate a personal access token. Set `FIREFLY_API_TOKEN` accordingly.
+
+## Tool Profiles
+
+The `FIREFLY_TOOL_PROFILE` environment variable controls which tools are exposed to the AI. This keeps the LLM context focused on what's relevant for your workflow.
+
+### The 7 presets
+
+| Preset | Tools | Best for |
+|--------|-------|----------|
+| `minimal` | 26 | Read-only queries: balances, transactions, reports |
+| `default` | 62 | Daily expense management (default when unset) |
+| `reporting` | 64 | Financial analysis, dashboards, auditing — zero writes |
+| `budget` | 39 | Budget tracking and management |
+| `automation` | 39 | Configuring rules and recurring transactions |
+| `admin` | 32 | System administration: accounts, currencies, attachments |
+| `full` | 114 | Unrestricted access to all tools |
+
+### The 15 categories
+
+Each category supports two access levels: read-only (default) and `write` (includes read).
+
+| Category | Read tools | Write tools (additional) | Total |
+|----------|-----------|--------------------------|-------|
+| `accounts` | list, get, transactions | create, update, delete | 6 |
+| `transactions` | list, get, journals_get | create, update, delete, journals_delete | 7 |
+| `categories` | list, get, transactions | create, update, delete | 6 |
+| `tags` | list, get, transactions | create, update, delete | 6 |
+| `budgets` | list, get, transactions, limits_list | create, update, delete, limits_create, limits_update, limits_delete | 10 |
+| `bills` | list, get, transactions, rules | create, update, delete | 7 |
+| `piggy_banks` | list, get, events | create, update, delete | 6 |
+| `recurrences` | list, get | create, update, delete, trigger | 6 |
+| `currencies` | list, get, get_primary | enable, disable, set_primary, create, update, delete | 9 |
+| `exchange_rates` | list, get | create | 3 |
+| `rules` | list, get, groups_list, groups_get, groups_rules | create, update, delete, test, trigger, groups_create, groups_update, groups_delete, groups_test, groups_trigger | 15 |
+| `search` | search_transactions, search_accounts | *(read-only)* | 2 |
+| `autocomplete` | 9 autocomplete tools | *(read-only)* | 9 |
+| `reports` | 15 report and chart tools | *(read-only)* | 15 |
+| `attachments` | list, get, download | create, update, delete, upload | 7 |
+
+### Composition
+
+Tokens are combined with union semantics — the highest access level wins per category:
+
+```bash
+# Single preset
+FIREFLY_TOOL_PROFILE=minimal
+
+# Preset + extra write access
+FIREFLY_TOOL_PROFILE=default,bills:write        # 65 tools
+FIREFLY_TOOL_PROFILE=default,budgets:write       # 68 tools
+
+# Combine two presets
+FIREFLY_TOOL_PROFILE=budget,automation           # 67 tools
+
+# Custom category mix
+FIREFLY_TOOL_PROFILE=accounts:write,transactions:write,reports
+
+# Read-only analysis + ability to record transactions
+FIREFLY_TOOL_PROFILE=reporting,transactions:write  # 68 tools
+```
+
+**Rules:**
+- `category` without suffix → read-only access
+- `category:write` → read + write access
+- Multiple tokens are unioned; higher level wins per category
+- Invalid tokens log a warning and are ignored
+- If all tokens are invalid → falls back to `default`
+- Unset variable → `default` (62 tools)
+
+### Claude Desktop example
+
+```json
+{
+  "mcpServers": {
+    "firefly-iii": {
+      "command": "node",
+      "args": ["/path/to/firefly-iii-mcp/dist/index.js"],
+      "env": {
+        "FIREFLY_BASE_URL": "http://localhost:8080",
+        "FIREFLY_API_TOKEN": "your-token",
+        "TRANSPORT": "stdio",
+        "FIREFLY_TOOL_PROFILE": "default"
+      }
+    }
+  }
+}
+```
 
 ## Tools Reference
 
