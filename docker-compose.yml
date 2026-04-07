@@ -9,5 +9,6 @@ services:
       - MCP_AUTH_TOKEN=${MCP_AUTH_TOKEN}
       - TRANSPORT=http
       - PORT=3000
+      - FIREFLY_TOOL_PROFILE=${FIREFLY_TOOL_PROFILE:-default}
       - LOG_LEVEL=${LOG_LEVEL:-info}
     restart: unless-stopped
