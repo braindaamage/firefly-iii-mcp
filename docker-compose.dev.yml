@@ -60,6 +60,7 @@ services:
       MCP_AUTH_TOKEN: dev-token
       TRANSPORT: http
       PORT: 3000
+      FIREFLY_TOOL_PROFILE: ${FIREFLY_TOOL_PROFILE:-default}
       LOG_LEVEL: debug
     volumes:
       - .:/app

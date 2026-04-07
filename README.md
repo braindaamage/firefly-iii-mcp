@@ -145,6 +145,7 @@ docker run -d \
   -e FIREFLY_BASE_URL=http://your-firefly-host:8080 \
   -e FIREFLY_API_TOKEN=your-token \
   -e MCP_AUTH_TOKEN=your-mcp-secret \
+  -e FIREFLY_TOOL_PROFILE=default \
   -e LOG_LEVEL=info \
   firefly-iii-mcp
 ```
@@ -158,6 +159,7 @@ docker run --rm -i \
   -e FIREFLY_BASE_URL=http://your-firefly-host:8080 \
   -e FIREFLY_API_TOKEN=your-token \
   -e TRANSPORT=stdio \
+  -e FIREFLY_TOOL_PROFILE=default \
   firefly-iii-mcp
 ```
 
@@ -167,7 +169,7 @@ docker run --rm -i \
 
 ```bash
 # Start everything (MariaDB → Firefly III → MCP)
-FIREFLY_API_TOKEN=your-token docker compose -f docker-compose.dev.yml up
+FIREFLY_API_TOKEN=your-token FIREFLY_TOOL_PROFILE=default docker compose -f docker-compose.dev.yml up
 
 # Stop
 docker compose -f docker-compose.dev.yml down
