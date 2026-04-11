@@ -66,6 +66,26 @@ services:
       - .:/app
       - /app/node_modules
 
+  firefly-rates-sidecar:
+    build: ../firefly-iii-cost-explorer/rates-sidecar
+    container_name: firefly-rates-sidecar
+    depends_on:
+      firefly-iii:
+        condition: service_healthy
+    environment:
+      FIREFLY_URL: http://firefly-iii:8080
+      FIREFLY_PAT: ${FIREFLY_PAT}
+      TZ: ${RATES_SIDECAR_TZ:-Europe/Madrid}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      CONFIG_POLL_INTERVAL_MS: ${CONFIG_POLL_INTERVAL_MS:-300000}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "const fs=require('fs'); const ts=parseInt(fs.readFileSync('/tmp/last-success','utf8')); if(Date.now()-ts>30*3600*1000) process.exit(1)"]
+      interval: 1h
+      timeout: 10s
+      retries: 2
+      start_period: 2m
+
 volumes:
   firefly-db-data:
   firefly-upload:
