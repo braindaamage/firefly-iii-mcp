@@ -14,6 +14,8 @@ export const SearchTransactionsSchema = z.object({
       "account_is:<name>, source_account_contains:<text>, destination_account_contains:<text>, " +
       "amount_is:<n>, amount_more:<n>, amount_less:<n>, " +
       "date_is:<YYYY-MM-DD>, date_before:<YYYY-MM-DD>, date_after:<YYYY-MM-DD>, " +
+      "created_at_on:<YYYY-MM-DD>, created_at_before:<YYYY-MM-DD>, created_at_after:<YYYY-MM-DD>, " +
+      "updated_at_on:<YYYY-MM-DD>, updated_at_before:<YYYY-MM-DD>, updated_at_after:<YYYY-MM-DD>, " +
       "description_contains:<text>, description_starts:<text>, " +
       "category_is:<name>, budget_is:<name>, tag_is:<name>, " +
       "has_any_category:true/false, has_any_budget:true/false, has_any_tag:true/false, has_attachments:true/false. " +
@@ -37,6 +39,8 @@ export type SearchAccountsParams = z.infer<typeof SearchAccountsSchema>;
 // ─── Internal types ───────────────────────────────────────────────────────────
 
 interface TransactionGroupAttributes {
+  created_at?: string;
+  updated_at?: string;
   transactions?: Array<{
     date?: string;
     description?: string;

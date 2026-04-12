@@ -5,6 +5,8 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 
 interface TransactionSummaryAttributes {
+  created_at?: string;
+  updated_at?: string;
   transactions?: Array<{
     date?: string;
     description?: string;
@@ -25,7 +27,8 @@ export function formatTransactionSummary(tx: TransactionSummaryData, index: numb
   if (!first) return `${index}. [ID: ${tx.id}] (no data)`;
   const currency = first.currency_symbol ?? first.currency_code ?? "";
   const splitInfo = splits.length > 1 ? ` (${splits.length} splits)` : "";
-  return `${index}. [ID: ${tx.id}] ${first.date ?? "—"} — ${first.description ?? "—"} — ${currency} ${first.amount ?? "—"}${splitInfo}`;
+  const createdAt = tx.attributes.created_at ? ` [created: ${tx.attributes.created_at}]` : "";
+  return `${index}. [ID: ${tx.id}] ${first.date ?? "—"} — ${first.description ?? "—"} — ${currency} ${first.amount ?? "—"}${splitInfo}${createdAt}`;
 }
 
 export function paginationFooter(

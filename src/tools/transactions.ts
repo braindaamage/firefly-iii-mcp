@@ -242,6 +242,12 @@ function formatTransaction(tx: TransactionData): string {
   if (tx.attributes.group_title) {
     lines.push(`**Group Title:** ${tx.attributes.group_title}`);
   }
+  if (tx.attributes.created_at) {
+    lines.push(`**Created:** ${tx.attributes.created_at}`);
+  }
+  if (tx.attributes.updated_at) {
+    lines.push(`**Updated:** ${tx.attributes.updated_at}`);
+  }
   if (splits.length > 1) {
     lines.push(`**Splits:** ${splits.length}`);
   }
