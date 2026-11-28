@@ -6,7 +6,9 @@ import { paginationFooter, errorResult } from "./formatters.js";
 // ─── Sub-schemas ──────────────────────────────────────────────────────────────
 
 const RuleTriggerSchema = z.object({
-  type: z.string().describe("Trigger type (e.g. description_contains, amount_more)"),
+  type: z.string().describe(
+    "Trigger type (e.g. description_contains, amount_more). Subscription/bill matching: transaction_type (value withdrawal), destination_account_is (account name), destination_account_id, amount_is, amount_less, amount_more, currency_is (code like EUR or name like Euro)"
+  ),
   value: z.string().describe("Trigger value"),
   active: z.boolean().optional().describe("Whether trigger is active"),
   stop_processing: z.boolean().optional().describe("Stop processing after this trigger"),
@@ -14,7 +16,9 @@ const RuleTriggerSchema = z.object({
 });
 
 const RuleActionSchema = z.object({
-  type: z.string().describe("Action type (e.g. set_category, add_tag)"),
+  type: z.string().describe(
+    "Action type (e.g. set_category, add_tag, link_to_bill). link_to_bill links the transaction to a bill/subscription: value = exact bill name"
+  ),
   value: z.string().optional().describe("Action value"),
   active: z.boolean().optional().describe("Whether action is active"),
   stop_processing: z.boolean().optional().describe("Stop processing after this action"),

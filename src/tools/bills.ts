@@ -5,6 +5,27 @@ import { formatTransactionSummary, paginationFooter, errorResult } from "./forma
 
 // ─── Schemas ──────────────────────────────────────────────────────────────────
 
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+const SkipField = z
+  .number()
+  .int()
+  .min(0)
+  .max(31)
+  .optional()
+  .describe(
+    "Number of periods to skip between occurrences (0-31): 0 = every period, 1 = every other period (e.g. monthly + skip 1 = every 2 months), 2 = one in three..."
+  );
+const GROUP_TITLE_DESC =
+  "Group (object group) title. Creates the group if it does not exist or reuses an existing one with that title. Pass an empty string to remove the bill from its group";
+
+const END_DATE_DESC =
+  "Date (YYYY-MM-DD) after which the bill no longer applies; must be after the start date";
+const EXT_DATE_DESC =
+  "Renewal/extension date (YYYY-MM-DD): when the subscription must be renewed or extended; must be after the start date";
+const NO_CLEAR =
+  '. WARNING: Firefly III\'s API cannot clear this date (null and "" are rejected with 422); it can only be changed to another date or removed in the web UI';
+
 export const BillsListSchema = z.object({
   start: z.string().optional().describe("Start date (YYYY-MM-DD)"),
   end: z.string().optional().describe("End date (YYYY-MM-DD)"),
@@ -25,7 +46,29 @@ export const BillsCreateSchema = z.object({
     .describe("Recurrence frequency"),
   currency_code: z.string().optional().describe("Currency code (defaults to default currency)"),
   notes: z.string().optional().describe("Notes"),
-  active: z.boolean().optional().describe("Whether the bill is active"),
+  active: z
+    .boolean()
+    .default(true)
+    .describe(
+      "Whether the bill is active. Defaults to true: Firefly III creates bills INACTIVE when this field is omitted, so the tool sends true unless you pass false"
+    ),
+  currency_id: z
+    .number()
+    .int()
+    .positive()
+    .optional()
+    .describe("Currency ID (alternative to currency_code)"),
+  skip: SkipField,
+  end_date: z.string().regex(DATE_RE, "Use YYYY-MM-DD").optional().describe(END_DATE_DESC),
+  extension_date: z.string().regex(DATE_RE, "Use YYYY-MM-DD").optional().describe(EXT_DATE_DESC),
+  object_group_id: z
+    .number()
+    .int()
+    .positive()
+    .optional()
+    .describe("ID of an existing group to place the bill in"),
+  object_group_title: z.string().optional().describe(GROUP_TITLE_DESC),
+  order: z.number().int().min(0).optional().describe("Display order of the bill (0 or greater)"),
 });
 
 export const BillsUpdateSchema = z.object({
@@ -40,7 +83,32 @@ export const BillsUpdateSchema = z.object({
     .describe("Recurrence frequency"),
   currency_code: z.string().optional().describe("Currency code"),
   notes: z.string().optional().describe("Notes"),
-  active: z.boolean().optional().describe("Whether the bill is active"),
+  active: z.boolean().optional().describe("Whether the bill is active (omit to leave unchanged)"),
+  currency_id: z
+    .number()
+    .int()
+    .positive()
+    .optional()
+    .describe("Currency ID (alternative to currency_code)"),
+  skip: SkipField,
+  end_date: z
+    .string()
+    .regex(DATE_RE, "Use YYYY-MM-DD")
+    .optional()
+    .describe(END_DATE_DESC + NO_CLEAR),
+  extension_date: z
+    .string()
+    .regex(DATE_RE, "Use YYYY-MM-DD")
+    .optional()
+    .describe(EXT_DATE_DESC + NO_CLEAR),
+  object_group_id: z
+    .number()
+    .int()
+    .positive()
+    .optional()
+    .describe("ID of an existing group to place the bill in"),
+  object_group_title: z.string().optional().describe(GROUP_TITLE_DESC),
+  order: z.number().int().min(0).optional().describe("Display order of the bill (0 or greater)"),
 });
 
 export const BillsDeleteSchema = z.object({
@@ -64,7 +132,7 @@ export const BillsRulesSchema = z.object({
 
 export type BillsListParams = z.infer<typeof BillsListSchema>;
 export type BillsGetParams = z.infer<typeof BillsGetSchema>;
-export type BillsCreateParams = z.infer<typeof BillsCreateSchema>;
+export type BillsCreateParams = z.input<typeof BillsCreateSchema>;
 export type BillsUpdateParams = z.infer<typeof BillsUpdateSchema>;
 export type BillsDeleteParams = z.infer<typeof BillsDeleteSchema>;
 export type BillsTransactionsParams = z.infer<typeof BillsTransactionsSchema>;
@@ -82,8 +150,16 @@ interface BillAttributes {
   currency_symbol?: string;
   active?: boolean;
   notes?: string | null;
+  skip?: number;
+  end_date?: string | null;
+  extension_date?: string | null;
+  order?: number;
+  object_group_id?: string | null;
+  object_group_title?: string | null;
+  next_expected_match?: string | null;
+  next_expected_match_diff?: string | null;
   pay_dates?: string[];
-  paid_dates?: Array<{ date: string; transaction_journal_id: string }>;
+  paid_dates?: Array<{ date: string; transaction_journal_id?: string }>;
 }
 
 interface BillData {
@@ -138,6 +214,11 @@ interface RulesListResponse {
 
 // ─── Formatters ───────────────────────────────────────────────────────────────
 
+function summarize(items: string[], max = 5): string {
+  const shown = items.slice(0, max).join(", ");
+  return items.length > max ? `${shown} … (+${items.length - max} more)` : shown;
+}
+
 function formatBill(bill: BillData): string {
   const a = bill.attributes;
   const currency = a.currency_symbol ?? a.currency_code ?? "";
@@ -148,7 +229,24 @@ function formatBill(bill: BillData): string {
     `**Frequency:** ${a.repeat_freq ?? "—"}`,
     `**Active:** ${a.active ?? false}`,
   ];
-  if (a.date) lines.push(`**Next Date:** ${a.date}`);
+  if (a.date) lines.push(`**Start date:** ${a.date}`);
+  if (a.skip !== undefined && a.skip !== null) lines.push(`**Skip:** ${a.skip}`);
+  if (a.end_date) lines.push(`**End date:** ${a.end_date}`);
+  if (a.extension_date) lines.push(`**Extension date:** ${a.extension_date}`);
+  if (a.object_group_title) {
+    lines.push(
+      `**Group:** ${a.object_group_title}${a.object_group_id ? ` (ID: ${a.object_group_id})` : ""}`
+    );
+  }
+  if (a.order) lines.push(`**Order:** ${a.order}`);
+  if (a.next_expected_match) {
+    const diff = a.next_expected_match_diff ? ` (${a.next_expected_match_diff})` : "";
+    lines.push(`**Next expected match:** ${a.next_expected_match}${diff}`);
+  }
+  if (a.pay_dates && a.pay_dates.length > 0) lines.push(`**Pay dates:** ${summarize(a.pay_dates)}`);
+  if (a.paid_dates && a.paid_dates.length > 0) {
+    lines.push(`**Paid dates:** ${summarize(a.paid_dates.map((p) => p.date))}`);
+  }
   if (a.notes) lines.push(`**Notes:** ${a.notes}`);
   return lines.join("\n");
 }
@@ -210,7 +308,10 @@ export async function handleBillsCreate(
   params: BillsCreateParams
 ): Promise<CallToolResult> {
   try {
-    const response = await client.post<BillResponse>("/bills", params);
+    const response = await client.post<BillResponse>("/bills", {
+      ...params,
+      active: params.active ?? true,
+    });
     return {
       content: [
         { type: "text", text: `Bill created successfully.\n\n${formatBill(response.data)}` },
@@ -304,7 +405,9 @@ export async function handleBillsRules(
 
     const lines = [`Found ${rules.length} rule(s) for bill ${params.id}:`, ""];
     rules.forEach((r, i) =>
-      lines.push(`${i + 1}. [ID: ${r.id}] ${r.attributes.title} (active: ${r.attributes.active ?? false})`)
+      lines.push(
+        `${i + 1}. [ID: ${r.id}] ${r.attributes.title} (active: ${r.attributes.active ?? false})`
+      )
     );
 
     return { content: [{ type: "text", text: lines.join("\n") }] };
