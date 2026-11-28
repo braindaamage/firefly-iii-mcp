@@ -371,7 +371,7 @@ FIREFLY_TOOL_PROFILE=reporting,transactions:write  # 68 tools
 |---|---|
 | `bills_list` | List all bills |
 | `bills_get` | Get a bill by ID |
-| `bills_create` | Create a bill (active by default; supports `skip`, `end_date`, `extension_date`, `object_group_title`/`object_group_id`, `order`, `currency_id`) |
+| `bills_create` | Create a bill (active by default; supports `skip`, `end_date`, `extension_date`, `object_group_title`/`object_group_id`, `currency_id`; `order` only via `bills_update`) |
 | `bills_update` | Update a bill (same optional fields; `object_group_title: ""` removes the group) |
 | `bills_delete` | Delete a bill |
 | `bills_transactions` | List transactions linked to a bill |

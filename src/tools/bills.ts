@@ -68,7 +68,6 @@ export const BillsCreateSchema = z.object({
     .optional()
     .describe("ID of an existing group to place the bill in"),
   object_group_title: z.string().optional().describe(GROUP_TITLE_DESC),
-  order: z.number().int().min(0).optional().describe("Display order of the bill (0 or greater)"),
 });
 
 export const BillsUpdateSchema = z.object({
