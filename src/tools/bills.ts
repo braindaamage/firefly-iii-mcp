@@ -26,14 +26,29 @@ const EXT_DATE_DESC =
 const NO_CLEAR =
   '. WARNING: Firefly III\'s API cannot clear this date (null and "" are rejected with 422); it can only be changed to another date or removed in the web UI';
 
+const RangeStart = z
+  .string()
+  .regex(DATE_RE, "Use YYYY-MM-DD")
+  .optional()
+  .describe(
+    "Range start (YYYY-MM-DD). With start AND end, Firefly III computes pay_dates (expected dates in the range), paid_dates (linked payments in the range) and next_expected_match"
+  );
+const RangeEnd = z
+  .string()
+  .regex(DATE_RE, "Use YYYY-MM-DD")
+  .optional()
+  .describe("Range end (YYYY-MM-DD)");
+
 export const BillsListSchema = z.object({
-  start: z.string().optional().describe("Start date (YYYY-MM-DD)"),
-  end: z.string().optional().describe("End date (YYYY-MM-DD)"),
+  start: RangeStart,
+  end: RangeEnd,
   page: z.number().int().positive().optional().describe("Page number"),
 });
 
 export const BillsGetSchema = z.object({
   id: z.string().min(1).describe("Bill ID"),
+  start: RangeStart,
+  end: RangeEnd,
 });
 
 export const BillsCreateSchema = z.object({
@@ -158,7 +173,13 @@ interface BillAttributes {
   next_expected_match?: string | null;
   next_expected_match_diff?: string | null;
   pay_dates?: string[];
-  paid_dates?: Array<{ date: string; transaction_journal_id?: string }>;
+  paid_dates?: Array<{
+    date: string;
+    transaction_journal_id?: string;
+    transaction_group_id?: string;
+    amount?: string;
+    currency_symbol?: string;
+  }>;
 }
 
 interface BillData {
@@ -218,6 +239,16 @@ function summarize(items: string[], max = 5): string {
   return items.length > max ? `${shown} … (+${items.length - max} more)` : shown;
 }
 
+function day(d: string): string {
+  return d.slice(0, 10);
+}
+
+function formatPaid(p: NonNullable<BillAttributes["paid_dates"]>[number]): string {
+  const amount = p.amount ? ` ${p.currency_symbol ?? ""}${p.amount}` : "";
+  const tx = p.transaction_group_id ? ` [tx ${p.transaction_group_id}]` : "";
+  return `${day(p.date)}${amount}${tx}`;
+}
+
 function formatBill(bill: BillData): string {
   const a = bill.attributes;
   const currency = a.currency_symbol ?? a.currency_code ?? "";
@@ -242,9 +273,10 @@ function formatBill(bill: BillData): string {
     const diff = a.next_expected_match_diff ? ` (${a.next_expected_match_diff})` : "";
     lines.push(`**Next expected match:** ${a.next_expected_match}${diff}`);
   }
-  if (a.pay_dates && a.pay_dates.length > 0) lines.push(`**Pay dates:** ${summarize(a.pay_dates)}`);
+  if (a.pay_dates && a.pay_dates.length > 0)
+    lines.push(`**Pay dates:** ${summarize(a.pay_dates.map(day))}`);
   if (a.paid_dates && a.paid_dates.length > 0) {
-    lines.push(`**Paid dates:** ${summarize(a.paid_dates.map((p) => p.date))}`);
+    lines.push(`**Paid dates:** ${summarize(a.paid_dates.map(formatPaid))}`);
   }
   if (a.notes) lines.push(`**Notes:** ${a.notes}`);
   return lines.join("\n");
@@ -278,10 +310,24 @@ export async function handleBillsList(
     bills.forEach((b, i) => {
       const a = b.attributes;
       const currency = a.currency_symbol ?? a.currency_code ?? "";
+      const inactive = a.active === false ? " [inactive]" : "";
       lines.push(
-        `${i + 1}. [ID: ${b.id}] ${a.name} — ${currency} ${a.amount_min ?? "—"}–${a.amount_max ?? "—"} (${a.repeat_freq ?? "—"})`
+        `${i + 1}. [ID: ${b.id}] ${a.name} — ${currency} ${a.amount_min ?? "—"}–${a.amount_max ?? "—"} (${a.repeat_freq ?? "—"})${inactive}`
       );
+      if (a.next_expected_match) {
+        const diff = a.next_expected_match_diff ? ` (${a.next_expected_match_diff})` : "";
+        lines.push(`   Next expected: ${day(a.next_expected_match)}${diff}`);
+      }
+      if (a.pay_dates && a.pay_dates.length > 0) {
+        lines.push(`   Expected in range: ${summarize(a.pay_dates.map(day))}`);
+      }
+      if (a.paid_dates && a.paid_dates.length > 0) {
+        lines.push(`   Paid in range: ${summarize(a.paid_dates.map(formatPaid))}`);
+      }
     });
+    if (!(params.start && params.end)) {
+      lines.push("", "(Pass start and end to include expected/paid dates per bill.)");
+    }
     lines.push(paginationFooter(pagination));
 
     return { content: [{ type: "text", text: lines.join("\n").trim() }] };
@@ -295,7 +341,10 @@ export async function handleBillsGet(
   params: BillsGetParams
 ): Promise<CallToolResult> {
   try {
-    const response = await client.get<BillResponse>(`/bills/${params.id}`);
+    const q: Record<string, string> = {};
+    if (params.start) q.start = params.start;
+    if (params.end) q.end = params.end;
+    const response = await client.get<BillResponse>(`/bills/${params.id}`, q);
     return { content: [{ type: "text", text: formatBill(response.data) }] };
   } catch (error) {
     return errorResult(`getting bill ${params.id}`, error);
