@@ -70,6 +70,85 @@ describe("bills tools", () => {
     });
   });
 
+  // ─── date range (pay_dates / paid_dates / next_expected_match) ─────────────
+
+  describe("date range", () => {
+    const start = "2030-01-01";
+    const end = "2030-03-31";
+    let billId = "";
+    let billName = "";
+
+    beforeAll(async () => {
+      billName = `Range bill ${Date.now()}`;
+      const res = await handleBillsCreate(client, {
+        name: billName,
+        amount_min: "5.00",
+        amount_max: "5.00",
+        date: "2030-01-10",
+        repeat_freq: "monthly",
+      });
+      expect(res.isError).toBeFalsy();
+      billId = res.content[0].text.match(/\*\*ID:\*\* (\d+)/)![1];
+      createdBillIds.push(Number(billId));
+    });
+
+    it("bills_get with start/end shows expected pay dates and next match", async () => {
+      const result = await handleBillsGet(client, { id: billId, start, end });
+      expect(result.isError).toBeFalsy();
+      const text = result.content[0].text;
+      expect(text).toMatch(/\*\*Pay dates:\*\* .*2030-01-10/);
+      expect(text).toMatch(/\*\*Next expected match:\*\* 2030-01-10/);
+    });
+
+    it("bills_get without range omits pay dates", async () => {
+      const result = await handleBillsGet(client, { id: billId });
+      expect(result.isError).toBeFalsy();
+      expect(result.content[0].text).not.toMatch(/Pay dates/);
+    });
+
+    it("bills_list with start/end shows per-bill expected dates", async () => {
+      const result = await handleBillsList(client, { start, end });
+      expect(result.isError).toBeFalsy();
+      const text = result.content[0].text;
+      const idx = text.indexOf(billName);
+      expect(idx).toBeGreaterThan(-1);
+      const after = text.slice(idx, idx + 400);
+      expect(after).toMatch(/Expected in range: .*2030-01-10/);
+      expect(text).not.toMatch(/Pass start and end/);
+    });
+
+    it("bills_list without range adds a hint", async () => {
+      const result = await handleBillsList(client, {});
+      expect(result.isError).toBeFalsy();
+      expect(result.content[0].text).toMatch(/Pass start and end/);
+    });
+
+    it("formatter shows paid dates with amount and transaction id", async () => {
+      const fake = {
+        get: async () => ({
+          data: {
+            id: "1",
+            attributes: {
+              name: "Fake",
+              repeat_freq: "monthly",
+              active: true,
+              paid_dates: [
+                {
+                  date: "2030-01-10T00:00:00+01:00",
+                  amount: "5.00",
+                  currency_symbol: "€",
+                  transaction_group_id: "42",
+                },
+              ],
+            },
+          },
+        }),
+      } as unknown as FireflyClient;
+      const result = await handleBillsGet(fake, { id: "1", start, end });
+      expect(result.content[0].text).toMatch(/\*\*Paid dates:\*\* 2030-01-10 €5.00 \[tx 42\]/);
+    });
+  });
+
   // ─── bills_create ──────────────────────────────────────────────────────────
 
   describe("bills_create", () => {
