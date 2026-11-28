@@ -9,6 +9,7 @@ import {
   handleBillsTransactions,
   handleBillsRules,
 } from "../../src/tools/bills.js";
+import { BillsCreateSchema, BillsUpdateSchema } from "../../src/tools/bills.js";
 import { createTestBill, cleanup } from "../helpers.js";
 
 describe("bills tools", () => {
@@ -16,10 +17,7 @@ describe("bills tools", () => {
   const createdBillIds: number[] = [];
 
   beforeAll(() => {
-    client = new FireflyClient(
-      process.env.FIREFLY_BASE_URL!,
-      process.env.FIREFLY_API_TOKEN!
-    );
+    client = new FireflyClient(process.env.FIREFLY_BASE_URL!, process.env.FIREFLY_API_TOKEN!);
   });
 
   afterAll(async () => {
@@ -202,6 +200,132 @@ describe("bills tools", () => {
     it("should return isError for non-existent bill", async () => {
       const result = await handleBillsRules(client, { id: "999999999" });
       expect(result.isError).toBe(true);
+    });
+  });
+
+  // ─── full subscription fields ──────────────────────────────────────────────
+
+  describe("bills full fields", () => {
+    const idFrom = (text: string): string => {
+      const m = text.match(/\*\*ID:\*\*\s*(\d+)/);
+      expect(m).not.toBeNull();
+      createdBillIds.push(Number(m![1]));
+      return m![1];
+    };
+    const base = () => ({
+      name: `Sub ${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      amount_min: "9.99",
+      amount_max: "12.99",
+      date: "2030-01-01",
+      repeat_freq: "monthly" as const,
+      currency_code: "EUR",
+    });
+
+    it("should create a bill with all new fields and return them", async () => {
+      const group = `Group ${Date.now()}`;
+      const result = await handleBillsCreate(client, {
+        ...base(),
+        skip: 2,
+        end_date: "2035-01-01",
+        extension_date: "2031-01-01",
+        object_group_title: group,
+      });
+      expect(result.isError).toBeFalsy();
+      const text = result.content[0].text;
+      expect(text).toMatch(/\*\*Start date:\*\* 2030-01-01/);
+      expect(text).toMatch(/\*\*Skip:\*\* 2/);
+      expect(text).toMatch(/\*\*End date:\*\* 2035-01-01/);
+      expect(text).toMatch(/\*\*Extension date:\*\* 2031-01-01/);
+      expect(text).toContain(`**Group:** ${group}`);
+      const id = idFrom(text);
+
+      const got = await handleBillsGet(client, { id });
+      expect(got.content[0].text).toContain(`**Group:** ${group}`);
+      expect(got.content[0].text).toMatch(/\*\*Skip:\*\* 2/);
+    });
+
+    it("should create the bill active when active is not passed", async () => {
+      const result = await handleBillsCreate(client, base());
+      expect(result.isError).toBeFalsy();
+      expect(result.content[0].text).toMatch(/\*\*Active:\*\* true/);
+      idFrom(result.content[0].text);
+    });
+
+    it("should respect active: false", async () => {
+      const result = await handleBillsCreate(client, { ...base(), active: false });
+      expect(result.content[0].text).toMatch(/\*\*Active:\*\* false/);
+      idFrom(result.content[0].text);
+    });
+
+    it("should update skip, extension_date and group, then remove the group with empty string", async () => {
+      const created = await handleBillsCreate(client, base());
+      const id = idFrom(created.content[0].text);
+      const group = `UpdGroup ${Date.now()}`;
+
+      const upd = await handleBillsUpdate(client, {
+        id,
+        skip: 1,
+        extension_date: "2032-06-01",
+        object_group_title: group,
+      });
+      expect(upd.isError).toBeFalsy();
+      expect(upd.content[0].text).toMatch(/\*\*Skip:\*\* 1/);
+      const ord = await handleBillsUpdate(client, { id, order: 5 });
+      expect(ord.content[0].text).toMatch(/\*\*Order:\*\* 5/);
+      expect(upd.content[0].text).toMatch(/\*\*Extension date:\*\* 2032-06-01/);
+      expect(upd.content[0].text).toContain(`**Group:** ${group}`);
+      expect(upd.content[0].text).toMatch(/\*\*Active:\*\* true/);
+
+      const cleared = await handleBillsUpdate(client, { id, object_group_title: "" });
+      expect(cleared.isError).toBeFalsy();
+      expect(cleared.content[0].text).not.toContain("**Group:**");
+    });
+
+    it("formatter should show new fields from a bill payload and omit order when 0", async () => {
+      const fake = {
+        get: async () => ({
+          data: {
+            id: "7",
+            attributes: {
+              name: "Netflix",
+              amount_min: "9.00",
+              amount_max: "12.00",
+              repeat_freq: "monthly",
+              active: true,
+              date: "2024-01-01",
+              skip: 1,
+              end_date: "2030-01-01",
+              extension_date: "2029-01-01",
+              order: 0,
+              object_group_id: "3",
+              object_group_title: "Streaming",
+              next_expected_match: "2026-12-01",
+              next_expected_match_diff: "in 3 days",
+              pay_dates: ["a1", "a2", "a3", "a4", "a5", "a6", "a7"],
+              paid_dates: [{ date: "2026-11-01" }],
+            },
+          },
+        }),
+      } as unknown as FireflyClient;
+      const text = (await handleBillsGet(fake, { id: "7" })).content[0].text;
+      expect(text).toContain("**Start date:** 2024-01-01");
+      expect(text).not.toContain("**Next Date:**");
+      expect(text).not.toContain("**Order:**");
+      expect(text).toContain("**Group:** Streaming (ID: 3)");
+      expect(text).toContain("**Next expected match:** 2026-12-01 (in 3 days)");
+      expect(text).toContain("(+2 more)");
+      expect(text).toContain("**Paid dates:** 2026-11-01");
+    });
+
+    it("schemas should validate skip range and date format", () => {
+      const ok = { ...base() };
+      expect(BillsCreateSchema.safeParse({ ...ok, skip: 32 }).success).toBe(false);
+      expect(BillsCreateSchema.safeParse({ ...ok, skip: -1 }).success).toBe(false);
+      expect(BillsCreateSchema.safeParse({ ...ok, end_date: "01/01/2035" }).success).toBe(false);
+      expect(BillsUpdateSchema.safeParse({ id: "1", extension_date: "2031-01-01" }).success).toBe(
+        true
+      );
+      expect(BillsCreateSchema.parse(ok).active).toBe(true);
     });
   });
 });

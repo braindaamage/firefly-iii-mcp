@@ -371,11 +371,18 @@ FIREFLY_TOOL_PROFILE=reporting,transactions:write  # 68 tools
 |---|---|
 | `bills_list` | List all bills |
 | `bills_get` | Get a bill by ID |
-| `bills_create` | Create a bill |
-| `bills_update` | Update a bill |
+| `bills_create` | Create a bill (active by default; supports `skip`, `end_date`, `extension_date`, `object_group_title`/`object_group_id`, `currency_id`; `order` only via `bills_update`) |
+| `bills_update` | Update a bill (same optional fields; `object_group_title: ""` removes the group) |
 | `bills_delete` | Delete a bill |
 | `bills_transactions` | List transactions linked to a bill |
 | `bills_rules` | List rules linked to a bill |
+
+Bill notes:
+
+- `active` defaults to `true` on create (Firefly III itself creates bills inactive when it is omitted).
+- `skip` = periods to skip (0 = every period, 1 = every other period...). `extension_date` = renewal date. Dates are `YYYY-MM-DD` and must be after `date` (the start date).
+- `end_date` and `extension_date` cannot be cleared through the Firefly API (it rejects `null` and `""` with 422); they can only be changed to another date or removed in the web UI.
+- To auto-link transactions to a bill, create a rule (`rules_create`) with action `link_to_bill` (value = exact bill name) and triggers such as `transaction_type`, `destination_account_is`, `amount_is`/`amount_less`/`amount_more`, `currency_is`.
 
 ### Recurrences (6 tools)
 
