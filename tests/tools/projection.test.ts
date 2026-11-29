@@ -9,10 +9,11 @@ import {
   emptyItemsDoc,
   FireflyApiError,
 } from "firefly-cashflow-engine";
-import type { FireflyClient as EngineClient, Item } from "firefly-cashflow-engine";
+import type { FireflyClient as EngineClient, Item, ProjectionResult } from "firefly-cashflow-engine";
 import { FireflyClient } from "../../src/client/firefly-client.js";
 import {
   handleProjectionGet,
+  formatProjectionMarkdown,
   handleProjectionItemsList,
   handleProjectionItemsUpsert,
   handleProjectionItemsReplaceSeries,
@@ -756,6 +757,55 @@ describe("projection tools", () => {
       expect(full).toContain(`Real ${m}`);
       expect(full).toContain(`Pendiente ${m}`);
       expect(full).toContain("`!` real por encima del plan");
+    });
+
+    it("renders card monthly detail sub-rows (engine 0.10.0) without affecting Total", async () => {
+      await seedForGet();
+      const result = JSON.parse(TEXT(await handleProjectionGet(ctx, { months: 3, format: "json" }))) as ProjectionResult;
+      const ab = result.accountBalances;
+      const n = ab.rows[0]?.endOfMonth.length ?? 3;
+      const z = () => Array<number>(n).fill(0);
+      const nums = (v: number) => Array<number>(n).fill(v);
+      const base = ab.rows.find((r) => r.kind !== "card") ?? ab.rows[0]!;
+      const cardRow = {
+        ...base,
+        id: "card-synth",
+        name: "Visa sintetica",
+        kind: "card" as const,
+        start: 0,
+        startPrimary: 0,
+        endOfMonth: z(),
+        endOfMonthPrimary: z(),
+        card: {
+          payment: nums(111),
+          paymentPrimary: nums(111),
+          installments: nums(22),
+          installmentsPrimary: nums(22),
+          installmentsRemaining: nums(333),
+          installmentsRemainingPrimary: nums(333),
+          hasInstallments: true,
+        },
+      };
+      const withCard = (card: typeof cardRow.card): ProjectionResult => ({
+        ...result,
+        accountBalances: { ...ab, rows: [...ab.rows, { ...cardRow, card }] },
+      });
+      const before = formatProjectionMarkdown(result, "summary");
+      const md = formatProjectionMarkdown(withCard(cardRow.card), "summary");
+      expect(md).toContain("Visa sintetica (tarjeta)");
+      expect(md).toContain("↳ Pago del mes");
+      expect(md).toContain("↳ de lo cual cuotas");
+      expect(md).toContain("↳ Cuotas pendientes");
+      expect(md).toMatch(/\| ↳ Pago del mes \| {2}\|/);
+      // Total row identical with and without the card sub-rows (card balances are zero here).
+      const totalLine = (m: string) =>
+        m.slice(m.indexOf("## Saldo por cuenta")).split("\n").find((l) => l.startsWith("| **Total**"));
+      expect(totalLine(md)).toBeDefined();
+      expect(totalLine(md)).toBe(totalLine(before));
+      const noInst = formatProjectionMarkdown(withCard({ ...cardRow.card, hasInstallments: false }), "summary");
+      expect(noInst).toContain("↳ Pago del mes");
+      expect(noInst).not.toContain("↳ de lo cual cuotas");
+      expect(noInst).not.toContain("↳ Cuotas pendientes");
     });
 
     it("renders the balance-by-account section in summary and full", async () => {
