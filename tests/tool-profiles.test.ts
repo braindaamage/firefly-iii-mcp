@@ -23,8 +23,8 @@ afterEach(() => {
 // ─── TOOL_REGISTRY completeness ───────────────────────────────────────────────
 
 describe("TOOL_REGISTRY", () => {
-  it("contains exactly 122 tools", () => {
-    expect(Object.keys(TOOL_REGISTRY).length).toBe(122);
+  it("contains exactly 127 tools", () => {
+    expect(Object.keys(TOOL_REGISTRY).length).toBe(127);
   });
 
   it("each tool has a valid category and level", () => {
@@ -56,19 +56,19 @@ describe("preset tool counts", () => {
     expect(getEnabledToolCount(map)).toBe(26);
   });
 
-  it("default → 70 tools", () => {
+  it("default → 75 tools", () => {
     const map = parseProfile("default");
-    expect(getEnabledToolCount(map)).toBe(70);
+    expect(getEnabledToolCount(map)).toBe(75);
   });
 
-  it("reporting → 67 tools", () => {
+  it("reporting → 69 tools", () => {
     const map = parseProfile("reporting");
-    expect(getEnabledToolCount(map)).toBe(67);
+    expect(getEnabledToolCount(map)).toBe(69);
   });
 
-  it("budget → 42 tools", () => {
+  it("budget → 44 tools", () => {
     const map = parseProfile("budget");
-    expect(getEnabledToolCount(map)).toBe(42);
+    expect(getEnabledToolCount(map)).toBe(44);
   });
 
   it("automation → 39 tools", () => {
@@ -81,9 +81,9 @@ describe("preset tool counts", () => {
     expect(getEnabledToolCount(map)).toBe(32);
   });
 
-  it("full → 122 tools", () => {
+  it("full → 127 tools", () => {
     const map = parseProfile("full");
-    expect(getEnabledToolCount(map)).toBe(122);
+    expect(getEnabledToolCount(map)).toBe(127);
   });
 });
 
@@ -92,37 +92,37 @@ describe("preset tool counts", () => {
 describe("composition", () => {
   // Correct count: accounts(3)+transactions:write(7)+categories:write(6)+tags(3)+
   // budgets:write(10)+rules:write(15)+recurrences:write(6)+search(2)+reports(15)=67
-  it("budget,automation → union of both presets (70 tools)", () => {
+  it("budget,automation → union of both presets (72 tools)", () => {
     const map = parseProfile("budget,automation");
-    expect(getEnabledToolCount(map)).toBe(70);
+    expect(getEnabledToolCount(map)).toBe(72);
   });
 
-  it("default,bills:write → 73 tools", () => {
+  it("default,bills:write → 78 tools", () => {
     const map = parseProfile("default,bills:write");
+    expect(getEnabledToolCount(map)).toBe(78);
+  });
+
+  it("default,budgets:write → 81 tools", () => {
+    const map = parseProfile("default,budgets:write");
+    expect(getEnabledToolCount(map)).toBe(81);
+  });
+
+  it("reporting,transactions:write → 73 tools", () => {
+    const map = parseProfile("reporting,transactions:write");
     expect(getEnabledToolCount(map)).toBe(73);
   });
 
-  it("default,budgets:write → 76 tools", () => {
-    const map = parseProfile("default,budgets:write");
-    expect(getEnabledToolCount(map)).toBe(76);
-  });
-
-  it("reporting,transactions:write → 71 tools", () => {
-    const map = parseProfile("reporting,transactions:write");
-    expect(getEnabledToolCount(map)).toBe(71);
-  });
-
   // Correct: default(70) + rules:write(15) + recurrences:write(6) = 83
-  it("default,automation → 91 tools", () => {
+  it("default,automation → 96 tools", () => {
     const map = parseProfile("default,automation");
-    expect(getEnabledToolCount(map)).toBe(91);
+    expect(getEnabledToolCount(map)).toBe(96);
   });
 
   // Correct: default(70) + currencies:write(9) + exchange_rates:write(3) +
   // attachments:write(7) + rules:read(5) + recurrences:read(2) = 88
-  it("default,admin → 96 tools", () => {
+  it("default,admin → 101 tools", () => {
     const map = parseProfile("default,admin");
-    expect(getEnabledToolCount(map)).toBe(96);
+    expect(getEnabledToolCount(map)).toBe(101);
   });
 });
 
@@ -204,16 +204,25 @@ describe("preset + custom category", () => {
 // ─── Projection ───────────────────────────────────────────────────────────────
 
 describe("projection category", () => {
-  const READ = ["projection_get", "projection_items_list", "projection_items_export"];
+  const READ = [
+    "projection_get",
+    "projection_items_list",
+    "projection_items_export",
+    "projection_scenarios_list",
+    "projection_scenario_diff",
+  ];
   const WRITE = [
     "projection_items_upsert",
     "projection_items_replace_series",
     "projection_items_mark_paid",
     "projection_items_delete",
     "projection_config_update",
+    "projection_scenario_create",
+    "projection_scenario_rename",
+    "projection_scenario_delete",
   ];
 
-  it("registers 3 read and 5 write tools", () => {
+  it("registers 5 read and 8 write tools", () => {
     for (const n of READ) expect(TOOL_REGISTRY[n]).toEqual({ category: "projection", level: "read" });
     for (const n of WRITE) expect(TOOL_REGISTRY[n]).toEqual({ category: "projection", level: "write" });
   });
@@ -237,9 +246,9 @@ describe("projection category", () => {
     expect(WRITE.some((n) => isToolEnabled(n, map))).toBe(false);
   });
 
-  it("projection:write enables all 8 tools", () => {
+  it("projection:write enables all 13 tools", () => {
     const map = parseProfile("projection:write");
-    expect(getEnabledToolCount(map)).toBe(8);
+    expect(getEnabledToolCount(map)).toBe(13);
   });
 });
 
@@ -259,25 +268,25 @@ describe("invalid token handling", () => {
     expect(isToolEnabled("transactions_create", map)).toBe(true);
   });
 
-  it("all invalid tokens → fallback to default (70 tools)", async () => {
+  it("all invalid tokens → fallback to default (75 tools)", async () => {
     const { logger } = await import("../src/logger.js");
     const map = parseProfile("invalid1,invalid2");
     expect(logger.warn).toHaveBeenCalledTimes(2);
-    expect(getEnabledToolCount(map)).toBe(70);
+    expect(getEnabledToolCount(map)).toBe(75);
   });
 });
 
 // ─── Fallback a default ───────────────────────────────────────────────────────
 
 describe("fallback to default", () => {
-  it("empty string → default (70 tools)", () => {
+  it("empty string → default (75 tools)", () => {
     const map = parseProfile("");
-    expect(getEnabledToolCount(map)).toBe(70);
+    expect(getEnabledToolCount(map)).toBe(75);
   });
 
-  it("whitespace-only → default (70 tools)", () => {
+  it("whitespace-only → default (75 tools)", () => {
     const map = parseProfile("   ");
-    expect(getEnabledToolCount(map)).toBe(70);
+    expect(getEnabledToolCount(map)).toBe(75);
   });
 });
 

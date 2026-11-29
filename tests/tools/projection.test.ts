@@ -21,6 +21,11 @@ import {
   handleProjectionItemsDelete,
   handleProjectionItemsExport,
   handleProjectionConfigUpdate,
+  handleProjectionScenariosList,
+  handleProjectionScenarioCreate,
+  handleProjectionScenarioRename,
+  handleProjectionScenarioDelete,
+  handleProjectionScenarioDiff,
   localToday,
   fetchWithTimeout,
   ProjectionItemsUpsertSchema,
@@ -978,6 +983,192 @@ describe("projection tools", () => {
         { detail: "summary", format: "markdown" }
       );
       expect(res.isError).toBe(true);
+    });
+  });
+
+  // ─── scenarios ────────────────────────────────────────────────────────────
+
+  describe("scenarios", () => {
+    const created: string[] = [];
+
+    afterAll(async () => {
+      // Delete the scenarios created here (dependents first).
+      for (const id of [...created].reverse()) await handleProjectionScenarioDelete(ctx, { id });
+    });
+
+    const idOf = (res: { content: { type: string; text?: string }[] }): string => {
+      const m = TEXT(res).match(/Escenario creado: ([a-z0-9-]+) /);
+      expect(m, TEXT(res)).toBeTruthy();
+      created.push(m![1]!);
+      return m![1]!;
+    };
+
+    it("create from base, upsert in the scenario, list/diff/export show it, base stays untouched", async () => {
+      const baseRev = await rev();
+      let r = baseRev;
+      await handleProjectionItemsUpsert(ctx, { item: payment({ id: "base-pay" }) as Item, expected_rev: r });
+      r += 1;
+      const id = idOf(await handleProjectionScenarioCreate(ctx, { name: "Escenario test A", from: "base" }));
+
+      const list0 = TEXT(await handleProjectionItemsList(ctx, { scenario: id }));
+      expect(list0).toContain("Escenario test A");
+      expect(list0).toContain("parte de Base");
+      expect(list0).toContain("base-pay");
+      const rev0 = Number(list0.match(/rev: (\d+)/)![1]);
+
+      const up = await handleProjectionItemsUpsert(ctx, {
+        scenario: id,
+        item: payment({ id: "scn-pay", amount: 321 }) as Item,
+        expected_rev: rev0,
+      });
+      expect(up.isError, TEXT(up)).toBeFalsy();
+      expect(TEXT(up)).toContain("Escenario test A");
+      const mod = await handleProjectionItemsUpsert(ctx, {
+        scenario: id,
+        item: payment({ id: "base-pay", amount: 150 }) as Item,
+        expected_rev: rev0 + 1,
+      });
+      expect(mod.isError, TEXT(mod)).toBeFalsy();
+
+      const list1 = TEXT(await handleProjectionItemsList(ctx, { scenario: id }));
+      expect(list1).toContain("scn-pay");
+      expect(list1).toContain(`rev: ${rev0 + 2}`);
+      // Base has neither the new item nor the change, and its rev did not move.
+      const baseDoc = await readItems(engine);
+      expect(baseDoc.rev).toBe(r);
+      expect(baseDoc.items.map((i) => i.id)).toEqual(["base-pay"]);
+      expect(TEXT(await handleProjectionItemsList(ctx, {}))).not.toContain("scn-pay");
+
+      // Stale rev is refused.
+      const stale = await handleProjectionItemsUpsert(ctx, { scenario: id, item: payment({ id: "x" }) as Item, expected_rev: rev0 });
+      expect(stale.isError).toBe(true);
+      expect(TEXT(stale)).toContain("cambió");
+
+      const diff = TEXT(await handleProjectionScenarioDiff(ctx, { id }));
+      expect(diff).toContain("### Añadidos");
+      expect(diff).toContain("scn-pay");
+      expect(diff).toContain("### Modificados");
+      expect(diff).toContain("base-pay");
+      expect(diff).toContain("### Quitados");
+      expect(diff).toContain("parte de Base");
+
+      const ex = TEXT(await handleProjectionItemsExport(ctx, { scenario: id, format: "markdown" }));
+      expect(ex).toContain("Escenario test A");
+      expect(ex).toContain("321.00");
+      expect(TEXT(await handleProjectionItemsExport(ctx, { scenario: id, format: "json" }))).toContain("scn-pay");
+
+      const sl = TEXT(await handleProjectionScenariosList(ctx));
+      expect(sl).toMatch(new RegExp(`\\| ${id} \\| Escenario test A \\| Base \\| 2 \\|`));
+    });
+
+    it("delete in a scenario leaves the item out only there; replace_series works", async () => {
+      const r = await rev();
+      await handleProjectionItemsUpsert(ctx, { item: payment({ id: "keep-pay" }) as Item, expected_rev: r });
+      const id = idOf(await handleProjectionScenarioCreate(ctx, { name: "Escenario test B" }));
+      const rev0 = Number(TEXT(await handleProjectionItemsList(ctx, { scenario: id })).match(/rev: (\d+)/)![1]);
+      const del = await handleProjectionItemsDelete(ctx, { scenario: id, id: "keep-pay", expected_rev: rev0 });
+      expect(del.isError, TEXT(del)).toBeFalsy();
+      expect(TEXT(await handleProjectionItemsList(ctx, { scenario: id }))).not.toContain("keep-pay");
+      expect((await readItems(engine)).items.some((i) => i.id === "keep-pay")).toBe(true);
+      expect(TEXT(await handleProjectionScenarioDiff(ctx, { id }))).toContain("- keep-pay");
+      const none = await handleProjectionItemsDelete(ctx, { scenario: id, id: "nope", expected_rev: rev0 + 1 });
+      expect(none.isError).toBe(true);
+
+      const series = (n: number) =>
+        payment({ id: `ser-${n}`, series: { id: "ser", n, of: 2 }, date: addDays(today, 20 + n) }) as Item;
+      const rs = await handleProjectionItemsReplaceSeries(ctx, {
+        scenario: id,
+        series_id: "ser",
+        items: [series(1), series(2)],
+        expected_rev: rev0 + 1,
+      });
+      expect(rs.isError, TEXT(rs)).toBeFalsy();
+      expect(TEXT(await handleProjectionItemsList(ctx, { scenario: id, series_id: "ser" }))).toContain("ser-2");
+    });
+
+    it("a payment marked paid in Base is visible in the scenario", async () => {
+      const tx = await createTestTransaction(mcpClient, { amount: "100.00", description: "Pago escenario test", source_id: sourceId, source_name: undefined });
+      createdTransactions.push(Number(tx.id));
+      const journalId = String(
+        (tx.attributes as { transactions: { transaction_journal_id: string }[] }).transactions[0]!.transaction_journal_id
+      );
+      let r = await rev();
+      await handleProjectionItemsUpsert(ctx, { item: payment({ id: "to-pay" }) as Item, expected_rev: r });
+      r += 1;
+      const id = idOf(await handleProjectionScenarioCreate(ctx, { name: "Escenario test C" }));
+      const rev0 = Number(TEXT(await handleProjectionItemsList(ctx, { scenario: id })).match(/rev: (\d+)/)![1]);
+      await handleProjectionItemsUpsert(ctx, { scenario: id, item: payment({ id: "to-pay", amount: 90 }) as Item, expected_rev: rev0 });
+
+      const mp = await handleProjectionItemsMarkPaid(ctx, { id: "to-pay", journal_ids: [journalId], expected_rev: r });
+      expect(mp.isError, TEXT(mp)).toBeFalsy();
+      const list = TEXT(await handleProjectionItemsList(ctx, { scenario: id, status: "paid" }));
+      expect(list).toContain("to-pay");
+      expect(list).toContain("90.00");
+    });
+
+    it("create from another scenario, rename, and delete is refused while another depends on it", async () => {
+      const a = idOf(await handleProjectionScenarioCreate(ctx, { name: "Escenario test D" }));
+      const b = idOf(await handleProjectionScenarioCreate(ctx, { name: "Escenario test E", from: a }));
+      expect(TEXT(await handleProjectionScenariosList(ctx))).toMatch(new RegExp(`\\| ${b} \\| Escenario test E \\| Escenario test D \\|`));
+
+      const ren = await handleProjectionScenarioRename(ctx, { id: a, name: "Escenario test D2" });
+      expect(ren.isError, TEXT(ren)).toBeFalsy();
+      expect(TEXT(await handleProjectionScenariosList(ctx))).toContain("Escenario test D2");
+
+      const refused = await handleProjectionScenarioDelete(ctx, { id: a });
+      expect(refused.isError).toBe(true);
+      expect(TEXT(refused)).toContain(b);
+
+      const e = created.indexOf(b);
+      const ok = await handleProjectionScenarioDelete(ctx, { id: b });
+      expect(ok.isError, TEXT(ok)).toBeFalsy();
+      created.splice(e, 1);
+      const ok2 = await handleProjectionScenarioDelete(ctx, { id: a });
+      expect(ok2.isError, TEXT(ok2)).toBeFalsy();
+      created.splice(created.indexOf(a), 1);
+      expect(TEXT(await handleProjectionScenariosList(ctx))).not.toContain("Escenario test D2");
+    });
+
+    it("unknown scenario gives a readable error", async () => {
+      const res = await handleProjectionItemsList(ctx, { scenario: "no-such-scenario" });
+      expect(res.isError).toBe(true);
+      expect(TEXT(res)).toContain("no-such-scenario");
+    });
+
+    it("projection_get with scenario and with compare", async () => {
+      const id = idOf(await handleProjectionScenarioCreate(ctx, { name: "Escenario test F", from: "empty" }));
+      const rev0 = Number(TEXT(await handleProjectionItemsList(ctx, { scenario: id })).match(/rev: (\d+)/)![1]);
+      await handleProjectionItemsUpsert(ctx, {
+        scenario: id,
+        item: payment({ id: "big-pay", date: addDays(today, 40), amount: 4321.1, description: "Pago grande" }) as Item,
+        expected_rev: rev0,
+      });
+      const md = TEXT(await handleProjectionGet(ctx, { months: 6, detail: "summary", format: "markdown", scenario: id }));
+      expect(md).toContain("**Escenario guardado:** escenario \"Escenario test F\"");
+      expect(md).not.toContain("## Comparación de escenarios");
+      const baseJson = JSON.parse(TEXT(await handleProjectionGet(ctx, { months: 6, detail: "summary", format: "json" })));
+      const scnJson = JSON.parse(TEXT(await handleProjectionGet(ctx, { months: 6, detail: "summary", format: "json", scenario: id })));
+      expect(scnJson.payments.total.reduce((a: number, b: number) => a + b, 0)).toBeCloseTo(
+        baseJson.payments.total.reduce((a: number, b: number) => a + b, 0) + 4321.1,
+        2
+      );
+
+      const cmp = TEXT(await handleProjectionGet(ctx, { months: 6, detail: "summary", format: "markdown", compare: [id] }));
+      expect(cmp).toContain("## Comparación de escenarios");
+      expect(cmp).toContain("Diferencia vs Base al final");
+      expect(cmp).toContain("### Mes de pago de las deudas");
+      expect(cmp).toContain("### Saldo al cierre por mes");
+      expect(cmp).toContain("| Escenario test F |");
+      expect(cmp).toContain("| Base |");
+
+      const cj = JSON.parse(TEXT(await handleProjectionGet(ctx, { months: 6, detail: "summary", format: "json", compare: [id] })));
+      expect(cj.comparison).toHaveLength(2);
+      expect(cj.comparison[1].diffVsBaseAtEnd).toBeCloseTo(-4321.1, 2);
+
+      const bad = await handleProjectionGet(ctx, { months: 6, detail: "summary", format: "markdown", compare: ["no-such"] });
+      expect(bad.isError).toBe(true);
+      const mix = await handleProjectionGet(ctx, { detail: "summary", format: "markdown", compare: [id], scenario_remove_ids: ["x"] });
+      expect(mix.isError).toBe(true);
     });
   });
 });

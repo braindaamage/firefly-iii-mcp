@@ -193,6 +193,11 @@ export const TOOL_REGISTRY: Record<string, ToolMeta> = {
   projection_items_replace_series: { category: "projection", level: "write" },
   projection_items_mark_paid: { category: "projection", level: "write" },
   projection_items_delete: { category: "projection", level: "write" },
+  projection_scenarios_list: { category: "projection", level: "read" },
+  projection_scenario_diff: { category: "projection", level: "read" },
+  projection_scenario_create: { category: "projection", level: "write" },
+  projection_scenario_rename: { category: "projection", level: "write" },
+  projection_scenario_delete: { category: "projection", level: "write" },
   projection_config_update: { category: "projection", level: "write" },
 };
 

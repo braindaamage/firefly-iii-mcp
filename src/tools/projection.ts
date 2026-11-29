@@ -12,12 +12,20 @@ import {
   InvalidOperationError,
   ItemNotFoundError,
   applyItemsOperation,
+  applyScenarioItemsOperation,
+  compareScenarios,
   computeProjection,
+  createScenario,
+  deleteScenario,
   createFireflyClient,
   exportItems,
   loadProjectionData,
   readConfig,
   readItems,
+  readScenarioIndex,
+  renameScenario,
+  resolveScenarioItems,
+  scenarioDiff,
   writeConfig,
   writeItems,
 } from "firefly-cashflow-engine";
@@ -26,7 +34,10 @@ import type {
   FetchLike,
   FireflyClient as EngineClient,
   Item,
+  ItemsOperation,
   ProjectionResult,
+  ScenarioEntry,
+  ScenarioIndex,
   Row,
   Section,
 } from "firefly-cashflow-engine";
@@ -71,7 +82,24 @@ const ExpectedRev = z
   .nonnegative()
   .describe("Revision of the items list you read (rev from projection_items_list). The write fails if the list changed since");
 
+const ScenarioParam = z
+  .string()
+  .min(1)
+  .optional()
+  .describe(
+    'Saved scenario id (see projection_scenarios_list). Default "base" = the main items list. A scenario stores only its differences from its origin, so changes made in Base (payments marked as paid, new items) show in every scenario. For scenarios, expected_rev is the scenario rev shown by projection_items_list with the same scenario'
+  );
+
 export const ProjectionGetSchema = z.object({
+  scenario: ScenarioParam.describe(
+    'Saved scenario whose items are used instead of Base (default "base"). The output states the scenario name at the top'
+  ),
+  compare: z
+    .array(z.string().min(1))
+    .optional()
+    .describe(
+      "Scenario ids to compare against Base: computes Base + each scenario with the same months and range_mode and appends a comparison (summary, debt payoff months, closing balance per month). Cannot be combined with scenario_items / scenario_remove_ids"
+    ),
   months: z
     .number()
     .int()
@@ -102,6 +130,7 @@ export const ProjectionGetSchema = z.object({
 });
 
 export const ProjectionItemsListSchema = z.object({
+  scenario: ScenarioParam,
   kind: z.enum(["payment", "income", "categoryOverride", "billAdjustment", "cardInstallments"]).optional(),
   status: z.enum(["estimated", "fixed", "partial", "paid"]).optional(),
   from: z.string().regex(DATE_RE, "Use YYYY-MM-DD").optional().describe("Items on or after this date (overrides: by month)"),
@@ -112,6 +141,7 @@ export const ProjectionItemsListSchema = z.object({
 });
 
 export const ProjectionItemsUpsertSchema = z.object({
+  scenario: ScenarioParam,
   item: ItemSchema.describe(
     "Item to create or replace (matched by id). kind: payment | income | categoryOverride | billAdjustment | cardInstallments. cardInstallments = ONE item per deferred card purchase (cuotas): {cardAccountId, description, firstMonth (YYYY-MM, payment month of the FIRST PENDING installment), count (pending installments), amount (principal per installment, card currency), fee? (one-off fee; if omitted it is computed from the card's accounts.cards[].installmentFees by count and operation), feeAlreadyCharged? (true for purchases already in progress: the fee was charged before), operation? purchase|cash}. It is not counted in the monthly totals of items_list. categoryOverride replaces the automatic average of a category from `from` to `to` (YYYY-MM, inclusive); WITHOUT `to` it applies ONLY to the `from` month (for \"from then on\" use a far month such as 2030-12). billAdjustment, categoryOverride and repeating income accept `schedule`: amounts by month range inside one item ({from, to?, amount, range? only billAdjustment}); uncovered months use `amount`. categoryOverride and billAdjustment accept optional `accountId` (asset account the flow is paid from, for the balance by account). repeating income accepts `repeat.day: \"lastBusinessDay\"` (each occurrence falls on the last business day of its month: Mon-Fri, minus the config `holidays`). billAdjustment amounts may be 0 (no charge); `extendsBill: true` + `until` projects the bill's cadence inside the adjustment window even after the bill's end_date"
   ),
@@ -119,6 +149,7 @@ export const ProjectionItemsUpsertSchema = z.object({
 });
 
 export const ProjectionItemsReplaceSeriesSchema = z.object({
+  scenario: ScenarioParam,
   series_id: z.string().min(1).describe("Series id; all payments with this series.id are replaced"),
   items: z.array(ItemSchema).describe("New payments; every one must carry series.id equal to series_id"),
   expected_rev: ExpectedRev,
@@ -141,13 +172,41 @@ export const ProjectionItemsMarkPaidSchema = z.object({
 });
 
 export const ProjectionItemsDeleteSchema = z.object({
+  scenario: ScenarioParam,
   id: z.string().min(1).optional().describe("Item id to delete"),
   series_id: z.string().min(1).optional().describe("Series id: deletes every payment of the series"),
   expected_rev: ExpectedRev,
 });
 
 export const ProjectionItemsExportSchema = z.object({
+  scenario: ScenarioParam,
   format: z.enum(["json", "markdown"]).describe("Export format"),
+});
+
+export const ProjectionScenariosListSchema = z.object({});
+
+export const ProjectionScenarioCreateSchema = z.object({
+  name: z.string().min(1).describe("Scenario name"),
+  from: z
+    .string()
+    .min(1)
+    .default("base")
+    .describe(
+      '"base" (default): starts from the main items list; "empty": from scratch (no items); or the id of another scenario, which makes a copy that stays linked to it (the new one stores only its own differences from that scenario, which cannot be deleted while this one exists)'
+    ),
+});
+
+export const ProjectionScenarioRenameSchema = z.object({
+  id: z.string().min(1).describe("Scenario id"),
+  name: z.string().min(1).describe("New name"),
+});
+
+export const ProjectionScenarioDeleteSchema = z.object({
+  id: z.string().min(1).describe("Scenario id. Refused while another scenario is based on it"),
+});
+
+export const ProjectionScenarioDiffSchema = z.object({
+  id: z.string().min(1).describe("Scenario id"),
 });
 
 // `accounts` in the patch is partial too (no required keys, no injected defaults) and is merged by key.
@@ -178,6 +237,10 @@ export type ProjectionItemsReplaceSeriesParams = z.input<typeof ProjectionItemsR
 export type ProjectionItemsMarkPaidParams = z.input<typeof ProjectionItemsMarkPaidSchema>;
 export type ProjectionItemsDeleteParams = z.input<typeof ProjectionItemsDeleteSchema>;
 export type ProjectionItemsExportParams = z.infer<typeof ProjectionItemsExportSchema>;
+export type ProjectionScenarioCreateParams = z.input<typeof ProjectionScenarioCreateSchema>;
+export type ProjectionScenarioRenameParams = z.input<typeof ProjectionScenarioRenameSchema>;
+export type ProjectionScenarioDeleteParams = z.input<typeof ProjectionScenarioDeleteSchema>;
+export type ProjectionScenarioDiffParams = z.input<typeof ProjectionScenarioDiffSchema>;
 export type ProjectionConfigUpdateParams = z.input<typeof ProjectionConfigUpdateSchema>;
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -287,6 +350,61 @@ function installmentFeeLabel(item: Item): string {
 
 function itemSeries(item: Item): string {
   return item.kind === "payment" && item.series ? `${item.series.id} ${item.series.n}/${item.series.of}` : "";
+}
+
+// ─── Scenario helpers ─────────────────────────────────────────────────────────
+
+const isBase = (scenario: string | undefined): boolean => scenario === undefined || scenario === "base";
+
+function findScenario(index: ScenarioIndex, id: string): ScenarioEntry {
+  const entry = index.scenarios.find((s) => s.id === id);
+  if (!entry) {
+    const known = index.scenarios.map((s) => s.id).join(", ") || "(ninguno)";
+    throw new InvalidOperationError(`No existe el escenario "${id}". Escenarios: ${known}. Usa projection_scenarios_list`);
+  }
+  return entry;
+}
+
+/** Origin of a scenario as text: "Base", "vacío" or the name of the other scenario. */
+function originLabel(index: ScenarioIndex, entry: ScenarioEntry): string {
+  if (entry.basedOn === null) return "vacío";
+  if (entry.basedOn === "base") return "Base";
+  return index.scenarios.find((s) => s.id === entry.basedOn)?.name ?? entry.basedOn;
+}
+
+/** "escenario X (parte de Y)" */
+function scenarioNote(index: ScenarioIndex, entry: ScenarioEntry): string {
+  return `escenario "${entry.name}" (${entry.id}; parte de ${originLabel(index, entry)})`;
+}
+
+/** Items of Base or of a scenario. `rev` is the document rev to pass as expected_rev. */
+async function loadScenarioView(
+  client: EngineClient,
+  scenario: string | undefined
+): Promise<{ items: Item[]; rev: number; updatedAt: string; note?: string }> {
+  if (isBase(scenario)) {
+    const doc = await readItems(client);
+    return { items: doc.items, rev: doc.rev, updatedAt: doc.updatedAt };
+  }
+  const index = await readScenarioIndex(client);
+  const entry = findScenario(index, scenario!);
+  const r = await resolveScenarioItems(client, entry.id);
+  return { items: r.items, rev: r.docRev, updatedAt: r.updatedAt, note: scenarioNote(index, entry) };
+}
+
+/** Applies a write operation in a scenario and returns the new doc rev plus the resulting items. */
+async function applyInScenario(
+  client: EngineClient,
+  scenario: string,
+  op: ItemsOperation,
+  expectedRev: number,
+  now: string
+): Promise<{ rev: number; removed: Item[]; items: Item[]; note: string }> {
+  const index = await readScenarioIndex(client);
+  const entry = findScenario(index, scenario);
+  const { doc, removed } = await applyScenarioItemsOperation(client, entry.id, op, expectedRev, { now });
+  const after = await resolveScenarioItems(client, entry.id);
+  return { rev: doc.rev, removed, items: after.items, note: scenarioNote(index, entry) };
 }
 
 // ─── projection_get ───────────────────────────────────────────────────────────
@@ -471,13 +589,18 @@ function accountBalancesSection(result: ProjectionResult, months: string[], dp: 
   return out.join("\n\n");
 }
 
-export function formatProjectionMarkdown(result: ProjectionResult, detail: "summary" | "full"): string {
+export function formatProjectionMarkdown(
+  result: ProjectionResult,
+  detail: "summary" | "full",
+  scenarioLine?: string
+): string {
   const { meta, months, currency } = result;
   const dp = currency.decimalPlaces;
   const rates = Object.entries(meta.ratesUsed);
   const out: string[] = [];
 
   out.push(`# Proyección de flujo de dinero${meta.scenario ? " — ESCENARIO, no guardado" : ""}`);
+  if (scenarioLine) out.push(`**Escenario guardado:** ${scenarioLine}`);
   out.push(
     [
       `- Hoy: ${meta.today} · mes en curso parcial (${months[0]}) + ${meta.horizonMonths} meses`,
@@ -594,6 +717,72 @@ export function formatProjectionMarkdown(result: ProjectionResult, detail: "summ
   return out.join("\n\n");
 }
 
+/** Loads and computes the projection of Base or of a saved scenario with the same horizon and range mode. */
+async function computeFor(
+  ctx: ProjectionContext,
+  scenario: string,
+  today: string,
+  params: ProjectionGetParams
+): Promise<{ data: Awaited<ReturnType<typeof loadProjectionData>>; result: ProjectionResult }> {
+  const data = await loadProjectionData({
+    baseUrl: ctx.baseUrl,
+    token: ctx.token,
+    fetch: ctx.fetch,
+    today,
+    ...(scenario === "base" ? {} : { scenario }),
+  });
+  const result = computeProjection({
+    today: data.today,
+    data,
+    config: data.config,
+    items: data.itemsDoc.items,
+    ...(params.months !== undefined ? { horizonMonths: params.months } : {}),
+    ...(params.range_mode ? { rangeMode: params.range_mode } : {}),
+  });
+  return { data, result };
+}
+
+function comparisonSection(rows: ReturnType<typeof compareScenarios>, months: string[], dp: number): string {
+  const last = (xs: number[]) => xs[xs.length - 1] ?? 0;
+  const out: string[] = ["## Comparación de escenarios"];
+  out.push(
+    "| Escenario | Saldo al cierre de " +
+      `${months[months.length - 1] ?? ""} | Peor mínimo antes del sueldo (mes) | Meses con mínimo negativo | Fondo al final | Diferencia vs Base al final |\n` +
+      "|---|---:|---:|---:|---:|---:|\n" +
+      rows
+        .map(
+          (r) =>
+            `| ${esc(r.name)} | ${fmt(last(r.closingBalance), dp)} | ${fmt(r.worstMin.value, dp)} (${r.worstMin.month}) | ${r.negativeMonths} | ${
+              r.fundBalanceAtEnd === null ? "—" : fmt(r.fundBalanceAtEnd, dp)
+            } | ${fmt(r.diffVsBaseAtEnd, dp)} |`
+        )
+        .join("\n")
+  );
+
+  out.push("### Mes de pago de las deudas");
+  const debts = new Map<string, string>();
+  for (const r of rows) for (const [id, d] of Object.entries(r.debtPayoff)) if (!debts.has(id)) debts.set(id, d.label);
+  if (debts.size === 0) out.push("(sin deudas)");
+  else {
+    out.push(
+      `| Deuda | ${rows.map((r) => esc(r.name)).join(" | ")} |\n|---|${rows.map(() => "---:").join("|")}|\n` +
+        [...debts.entries()]
+          .map(([id, label]) => {
+            const cells = rows.map((r) => {
+              const d = r.debtPayoff[id];
+              return d === undefined ? "—" : (d.payoffMonth ?? "no termina");
+            });
+            return `| ${esc(label)} | ${cells.join(" | ")} |`;
+          })
+          .join("\n")
+    );
+  }
+
+  out.push("### Saldo al cierre por mes");
+  out.push(table(months, rows.map((r) => ({ label: r.name, cell: (i: number) => fmt(r.closingBalance[i] ?? 0, dp) })), "Escenario"));
+  return out.join("\n\n");
+}
+
 export async function handleProjectionGet(
   ctx: ProjectionContext,
   params: ProjectionGetParams
@@ -611,12 +800,25 @@ export async function handleProjectionGet(
       }
     }
     const removeIds = [...new Set(params.scenario_remove_ids ?? [])];
+    const compareIds = [...new Set((params.compare ?? []).filter((id) => id !== "base"))];
+    if (params.compare !== undefined && (params.scenario_items || removeIds.length > 0)) {
+      return fail("Error computing projection: compare no se puede combinar con scenario_items ni scenario_remove_ids.");
+    }
     const today = (ctx.today ?? localToday)();
+    const engine = engineClient(ctx);
+    let scenarioLine: string | undefined;
+    let scenarioIndex: ScenarioIndex | undefined;
+    if (!isBase(params.scenario) || compareIds.length > 0) scenarioIndex = await readScenarioIndex(engine);
+    if (!isBase(params.scenario)) {
+      scenarioLine = scenarioNote(scenarioIndex!, findScenario(scenarioIndex!, params.scenario!));
+    }
+    for (const id of compareIds) findScenario(scenarioIndex!, id);
     const data = await loadProjectionData({
       baseUrl: ctx.baseUrl,
       token: ctx.token,
       fetch: ctx.fetch,
       today,
+      ...(isBase(params.scenario) ? {} : { scenario: params.scenario }),
       ...(params.scenario_items ? { extraItems: params.scenario_items as Item[] } : {}),
     });
     const storedIds = new Set(data.itemsDoc.items.map((i) => i.id));
@@ -632,8 +834,19 @@ export async function handleProjectionGet(
       ...(params.range_mode ? { rangeMode: params.range_mode } : {}),
     });
     if (removeIds.length > 0) result.meta.scenario = true;
-    if (params.format === "json") return text(json(result));
-    const md = formatProjectionMarkdown(result, params.detail ?? "summary");
+    let comparison: ReturnType<typeof compareScenarios> | undefined;
+    if (compareIds.length > 0) {
+      const base = isBase(params.scenario) ? { data, result } : await computeFor(ctx, "base", today, params);
+      const others = [];
+      for (const id of compareIds) {
+        const r = id === params.scenario ? { data, result } : await computeFor(ctx, id, today, params);
+        others.push({ id, name: findScenario(scenarioIndex!, id).name, result: r.result });
+      }
+      comparison = compareScenarios({ name: "Base", result: base.result }, others, base.data.config);
+    }
+    if (params.format === "json") return text(json(comparison ? { projection: result, comparison } : result));
+    let md = formatProjectionMarkdown(result, params.detail ?? "summary", scenarioLine);
+    if (comparison) md = `${md}\n\n${comparisonSection(comparison, result.months, result.currency.decimalPlaces)}`;
     if (removeIds.length === 0) return text(md);
     const notes = [
       `- Items guardados quitados solo en esta consulta: ${removeIds.filter((id) => storedIds.has(id)).join(", ") || "(ninguno)"}`,
@@ -679,12 +892,26 @@ function matchesDateFilter(item: Item, from?: string, to?: string): boolean {
   return true;
 }
 
+const ITEMS_HEADER = "| id | tipo | fecha/meses | importe | estado | serie | descripción |\n|---|---|---|---:|---|---|---|";
+
+function itemRow(i: Item): string {
+  const amount = i.kind === "payment" && i.status === "partial"
+    ? `${i.amount.toFixed(2)} (pagado ${i.paidAmount})`
+    : i.amount.toFixed(2);
+  const rng = (i.kind === "payment" || i.kind === "billAdjustment") && i.range ? ` [${i.range.min}–${i.range.max}]` : "";
+  return `| ${i.id} | ${i.kind} | ${itemDateLabel(i)} | ${amount}${rng}${installmentFeeLabel(i)} ${itemCurrency(i)}${scheduleLabel(i)} | ${i.status} | ${itemSeries(i)} | ${esc(itemLabel(i))} |`;
+}
+
+function itemsTable(items: Item[]): string {
+  return `${ITEMS_HEADER}\n${items.map(itemRow).join("\n")}`;
+}
+
 export async function handleProjectionItemsList(
   ctx: ProjectionContext,
   params: ProjectionItemsListParams
 ): Promise<CallToolResult> {
   try {
-    const doc = await readItems(engineClient(ctx));
+    const doc = await loadScenarioView(engineClient(ctx), params.scenario);
     const items = doc.items
       .filter((i) => !params.kind || i.kind === params.kind)
       .filter((i) => !params.status || i.status === params.status)
@@ -695,21 +922,9 @@ export async function handleProjectionItemsList(
       .sort((a, b) => (itemMonth(a) + itemDateLabel(a)).localeCompare(itemMonth(b) + itemDateLabel(b)));
 
     const out: string[] = [];
+    if (doc.note) out.push(`${doc.note[0]!.toUpperCase()}${doc.note.slice(1)}. El rev de abajo es el del escenario: úsalo como expected_rev con scenario="${params.scenario}".`);
     out.push(`rev: ${doc.rev}${doc.updatedAt ? ` (actualizado ${doc.updatedAt})` : ""} · ${items.length} de ${doc.items.length} items`);
-    if (items.length > 0) {
-      out.push(
-        "| id | tipo | fecha/meses | importe | estado | serie | descripción |\n|---|---|---|---:|---|---|---|\n" +
-          items
-            .map((i) => {
-              const amount = i.kind === "payment" && i.status === "partial"
-                ? `${i.amount.toFixed(2)} (pagado ${i.paidAmount})`
-                : i.amount.toFixed(2);
-              const rng = (i.kind === "payment" || i.kind === "billAdjustment") && i.range ? ` [${i.range.min}–${i.range.max}]` : "";
-              return `| ${i.id} | ${i.kind} | ${itemDateLabel(i)} | ${amount}${rng}${installmentFeeLabel(i)} ${itemCurrency(i)}${scheduleLabel(i)} | ${i.status} | ${itemSeries(i)} | ${esc(itemLabel(i))} |`;
-            })
-            .join("\n")
-      );
-    }
+    if (items.length > 0) out.push(itemsTable(items));
 
     // Totals per month and currency of the listed cash items (payments and income, nominal amounts).
     const totals = new Map<string, { pay: number; inc: number }>();
@@ -747,8 +962,13 @@ export async function handleProjectionItemsUpsert(
 ): Promise<CallToolResult> {
   try {
     const client = engineClient(ctx);
-    const doc = await readItems(client);
     const now = nowIso();
+    if (!isBase(params.scenario)) {
+      const r = await applyInScenario(client, params.scenario!, { op: "upsert", item: params.item as Item }, params.expected_rev, now);
+      const item = r.items.find((i) => i.id === params.item.id);
+      return text(`Item guardado en ${r.note}. Nuevo rev: ${r.rev}\n\n${json(item)}`);
+    }
+    const doc = await readItems(client);
     const { doc: next } = applyItemsOperation(doc, { op: "upsert", item: params.item as Item }, { now });
     const saved = await writeItems(client, next, params.expected_rev, { now });
     const item = saved.items.find((i) => i.id === params.item.id);
@@ -764,8 +984,20 @@ export async function handleProjectionItemsReplaceSeries(
 ): Promise<CallToolResult> {
   try {
     const client = engineClient(ctx);
-    const doc = await readItems(client);
     const now = nowIso();
+    if (!isBase(params.scenario)) {
+      const r = await applyInScenario(
+        client,
+        params.scenario!,
+        { op: "replaceSeries", seriesId: params.series_id, items: params.items as Item[] },
+        params.expected_rev,
+        now
+      );
+      return text(
+        `Serie "${params.series_id}" sustituida en ${r.note}: quitados ${r.removed.length}, añadidos ${params.items.length}. Nuevo rev: ${r.rev}`
+      );
+    }
+    const doc = await readItems(client);
     const { doc: next, removed } = applyItemsOperation(
       doc,
       { op: "replaceSeries", seriesId: params.series_id, items: params.items as Item[] },
@@ -836,6 +1068,31 @@ export async function handleProjectionItemsDelete(
       return fail("Error deleting projection items: indica exactamente uno de id o series_id.");
     }
     const client = engineClient(ctx);
+    if (!isBase(params.scenario)) {
+      // Nothing to delete: do not write (same as Base). Resolve first to check.
+      const view = await loadScenarioView(client, params.scenario);
+      const exists =
+        params.id !== undefined
+          ? view.items.some((i) => i.id === params.id)
+          : view.items.some((i) => i.kind === "payment" && i.series?.id === params.series_id);
+      if (!exists) {
+        return fail(
+          params.id !== undefined
+            ? `Error deleting projection items: no existe ningún item con id "${params.id}" en el escenario. No se escribió nada.`
+            : `Error deleting projection items: no existe ninguna serie "${params.series_id}" en el escenario. No se escribió nada.`
+        );
+      }
+      const r = await applyInScenario(
+        client,
+        params.scenario!,
+        params.id !== undefined ? { op: "delete", id: params.id } : { op: "deleteSeries", seriesId: params.series_id! },
+        params.expected_rev,
+        nowIso()
+      );
+      return text(
+        `Borrados ${r.removed.length} item(s) en ${r.note}: ${r.removed.map((i) => i.id).join(", ") || "(ninguno)"}. Nuevo rev: ${r.rev}`
+      );
+    }
     const doc = await readItems(client);
     const { doc: next, removed } = applyItemsOperation(
       doc,
@@ -865,10 +1122,103 @@ export async function handleProjectionItemsExport(
   params: ProjectionItemsExportParams
 ): Promise<CallToolResult> {
   try {
+    if (!isBase(params.scenario)) {
+      const view = await loadScenarioView(engineClient(ctx), params.scenario);
+      const out = exportItems({ version: 1, rev: view.rev, updatedAt: view.updatedAt, items: view.items }, params.format);
+      return text(params.format === "markdown" ? `> ${view.note} (rev ${view.rev}, el que se usa como expected_rev)\n\n${out}` : out);
+    }
     const doc = await readItems(engineClient(ctx));
     return text(exportItems(doc, params.format));
   } catch (error) {
     return projectionError("exporting projection items", error);
+  }
+}
+
+// ─── Scenarios ────────────────────────────────────────────────────────────────
+
+export async function handleProjectionScenariosList(ctx: ProjectionContext): Promise<CallToolResult> {
+  try {
+    const client = engineClient(ctx);
+    const index = await readScenarioIndex(client);
+    if (index.scenarios.length === 0) return text("(sin escenarios) Crea uno con projection_scenario_create.");
+    const rows: string[] = [];
+    for (const e of index.scenarios) {
+      const d = await scenarioDiff(client, e.id);
+      rows.push(
+        `| ${e.id} | ${esc(e.name)} | ${esc(originLabel(index, e))} | ${d.upserts.length + d.removedIds.length} | ${e.updatedAt} |`
+      );
+    }
+    return text(
+      `${index.scenarios.length} escenario(s)\n\n| id | nombre | parte de | cambios | actualizado |\n|---|---|---|---:|---|\n${rows.join("\n")}\n\n` +
+        "cambios = ítems añadidos o modificados + ítems quitados respecto a su origen."
+    );
+  } catch (error) {
+    return projectionError("listing projection scenarios", error);
+  }
+}
+
+export async function handleProjectionScenarioCreate(
+  ctx: ProjectionContext,
+  params: ProjectionScenarioCreateParams
+): Promise<CallToolResult> {
+  try {
+    const client = engineClient(ctx);
+    const from = params.from ?? "base";
+    const entry = await createScenario(client, { name: params.name, from }, { now: nowIso() });
+    const index = await readScenarioIndex(client);
+    return text(
+      `Escenario creado: ${entry.id} ("${entry.name}"), parte de ${originLabel(index, entry)}. ` +
+        `Úsalo con scenario="${entry.id}" en projection_items_* y projection_get (empieza con rev 0 en projection_items_list).`
+    );
+  } catch (error) {
+    return projectionError("creating projection scenario", error);
+  }
+}
+
+export async function handleProjectionScenarioRename(
+  ctx: ProjectionContext,
+  params: ProjectionScenarioRenameParams
+): Promise<CallToolResult> {
+  try {
+    const entry = await renameScenario(engineClient(ctx), params.id, params.name, { now: nowIso() });
+    return text(`Escenario ${entry.id} renombrado a "${entry.name}".`);
+  } catch (error) {
+    return projectionError("renaming projection scenario", error);
+  }
+}
+
+export async function handleProjectionScenarioDelete(
+  ctx: ProjectionContext,
+  params: ProjectionScenarioDeleteParams
+): Promise<CallToolResult> {
+  try {
+    await deleteScenario(engineClient(ctx), params.id, { now: nowIso() });
+    return text(`Escenario ${params.id} borrado.`);
+  } catch (error) {
+    return projectionError("deleting projection scenario", error);
+  }
+}
+
+export async function handleProjectionScenarioDiff(
+  ctx: ProjectionContext,
+  params: ProjectionScenarioDiffParams
+): Promise<CallToolResult> {
+  try {
+    const client = engineClient(ctx);
+    const index = await readScenarioIndex(client);
+    const entry = findScenario(index, params.id);
+    const d = await scenarioDiff(client, entry.id);
+    const added = d.upserts.filter((u) => u.change === "added").map((u) => u.item);
+    const modified = d.upserts.filter((u) => u.change === "modified").map((u) => u.item);
+    const out: string[] = [
+      `Diferencias de ${scenarioNote(index, entry)} respecto a ${originLabel(index, entry)}: ${added.length} añadido(s), ${modified.length} modificado(s), ${d.removedIds.length} quitado(s).`,
+    ];
+    out.push(`### Añadidos\n\n${added.length > 0 ? itemsTable(added) : "(ninguno)"}`);
+    out.push(`### Modificados\n\n${modified.length > 0 ? itemsTable(modified) : "(ninguno)"}`);
+    out.push(`### Quitados\n\n${d.removedIds.length > 0 ? d.removedIds.map((id) => `- ${id}`).join("\n") : "(ninguno)"}`);
+    return text(out.join("\n\n"));
+  } catch (error) {
+    return projectionError("diffing projection scenario", error);
   }
 }
 
@@ -942,6 +1292,41 @@ export const projectionItemsDeleteAnnotations = {
 };
 export const projectionItemsExportAnnotations = {
   title: "Export Projection Items",
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: true,
+};
+export const projectionScenariosListAnnotations = {
+  title: "List Projection Scenarios",
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: true,
+};
+export const projectionScenarioCreateAnnotations = {
+  title: "Create Projection Scenario",
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: false,
+  openWorldHint: true,
+};
+export const projectionScenarioRenameAnnotations = {
+  title: "Rename Projection Scenario",
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: true,
+};
+export const projectionScenarioDeleteAnnotations = {
+  title: "Delete Projection Scenario",
+  readOnlyHint: false,
+  destructiveHint: true,
+  idempotentHint: false,
+  openWorldHint: true,
+};
+export const projectionScenarioDiffAnnotations = {
+  title: "Diff Projection Scenario",
   readOnlyHint: true,
   destructiveHint: false,
   idempotentHint: true,
