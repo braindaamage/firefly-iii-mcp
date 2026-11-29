@@ -403,7 +403,7 @@ function accountBalancesSection(result: ProjectionResult, months: string[], dp: 
   if (ab.assignments.length === 0) out.push("(ninguna)");
   else {
     const kind = { bill: "suscripción", category: "categoría" } as const;
-    const rule = { item: "item", config: "config", inferred: "inferida", default: "por defecto", unassigned: "sin asignar" } as const;
+    const rule = { item: "item", config: "config", inferred: "inferida", default: "por defecto", unassigned: "sin asignar", split: "reparto fijo" } as const;
     out.push(
       "| Tipo | Concepto | Cuenta | Regla |\n|---|---|---|---|\n" +
         ab.assignments
