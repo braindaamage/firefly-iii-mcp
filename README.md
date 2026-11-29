@@ -1,10 +1,10 @@
 # firefly-iii-mcp
 
-An [MCP (Model Context Protocol)](https://modelcontextprotocol.io) server for [Firefly III](https://www.firefly-iii.org/), exposing 114 tools across 13 resource categories so AI agents (Claude, Cursor, etc.) can manage your personal finances directly.
+An [MCP (Model Context Protocol)](https://modelcontextprotocol.io) server for [Firefly III](https://www.firefly-iii.org/), exposing 122 tools across 16 resource categories so AI agents (Claude, Cursor, etc.) can manage your personal finances directly.
 
 ## Features
 
-- **114 tools** covering every major Firefly III resource
+- **122 tools** covering every major Firefly III resource
 - **Dual transport**: stdio (Claude Desktop) and Streamable HTTP (remote / multi-client)
 - **Docker-first**: single-image deployment, no external dependencies beyond Firefly III
 - **Full Firefly III v6 support**: piggy-bank v6 API, recurrences v6, exchange rates v6
@@ -48,7 +48,7 @@ All configuration is via environment variables.
 | `FIREFLY_API_TIMEOUT` | No | `30000` | Firefly III API request timeout in milliseconds |
 | `MAX_PAGE_FETCH` | No | `10` | Maximum pages to auto-fetch when listing resources |
 | `LOG_LEVEL` | No | `info` | Log verbosity: `debug`, `info`, `warn`, `error` |
-| `FIREFLY_TOOL_PROFILE` | No | `default` | Tool profile controlling which of the 114 tools are exposed. See [Tool Profiles](#tool-profiles) |
+| `FIREFLY_TOOL_PROFILE` | No | `default` | Tool profile controlling which of the 122 tools are exposed. See [Tool Profiles](#tool-profiles) |
 
 Create a `.env` file for local development:
 
@@ -194,14 +194,14 @@ The `FIREFLY_TOOL_PROFILE` environment variable controls which tools are exposed
 | Preset | Tools | Best for |
 |--------|-------|----------|
 | `minimal` | 26 | Read-only queries: balances, transactions, reports |
-| `default` | 62 | Daily expense management (default when unset) |
-| `reporting` | 64 | Financial analysis, dashboards, auditing — zero writes |
-| `budget` | 39 | Budget tracking and management |
+| `default` | 70 | Daily expense management (default when unset) |
+| `reporting` | 67 | Financial analysis, dashboards, auditing — zero writes |
+| `budget` | 42 | Budget tracking and management |
 | `automation` | 39 | Configuring rules and recurring transactions |
 | `admin` | 32 | System administration: accounts, currencies, attachments |
-| `full` | 114 | Unrestricted access to all tools |
+| `full` | 122 | Unrestricted access to all tools |
 
-### The 15 categories
+### The 16 categories
 
 Each category supports two access levels: read-only (default) and `write` (includes read).
 
@@ -222,6 +222,7 @@ Each category supports two access levels: read-only (default) and `write` (inclu
 | `autocomplete` | 9 autocomplete tools | *(read-only)* | 9 |
 | `reports` | 15 report and chart tools | *(read-only)* | 15 |
 | `attachments` | list, get, download | create, update, delete, upload | 7 |
+| `projection` | get, items_list, items_export | items_upsert, items_replace_series, items_mark_paid, items_delete, config_update | 8 |
 
 ### Composition
 
@@ -232,17 +233,17 @@ Tokens are combined with union semantics — the highest access level wins per c
 FIREFLY_TOOL_PROFILE=minimal
 
 # Preset + extra write access
-FIREFLY_TOOL_PROFILE=default,bills:write        # 65 tools
-FIREFLY_TOOL_PROFILE=default,budgets:write       # 68 tools
+FIREFLY_TOOL_PROFILE=default,bills:write        # 73 tools
+FIREFLY_TOOL_PROFILE=default,budgets:write       # 76 tools
 
 # Combine two presets
-FIREFLY_TOOL_PROFILE=budget,automation           # 67 tools
+FIREFLY_TOOL_PROFILE=budget,automation           # 70 tools
 
 # Custom category mix
 FIREFLY_TOOL_PROFILE=accounts:write,transactions:write,reports
 
 # Read-only analysis + ability to record transactions
-FIREFLY_TOOL_PROFILE=reporting,transactions:write  # 68 tools
+FIREFLY_TOOL_PROFILE=reporting,transactions:write  # 71 tools
 ```
 
 **Rules:**
@@ -251,7 +252,7 @@ FIREFLY_TOOL_PROFILE=reporting,transactions:write  # 68 tools
 - Multiple tokens are unioned; higher level wins per category
 - Invalid tokens log a warning and are ignored
 - If all tokens are invalid → falls back to `default`
-- Unset variable → `default` (62 tools)
+- Unset variable → `default` (70 tools)
 
 ### Claude Desktop example
 
@@ -459,6 +460,23 @@ Bill notes:
 | `attachments_delete` | Delete an attachment |
 | `attachments_upload` | Upload file content for an attachment (base64) |
 | `attachments_download` | Download attachment content (returns base64) |
+
+### Cash-flow projection (8 tools)
+
+Monthly cash-flow projection built on [`firefly-cashflow-engine`](https://github.com/braindaamage/firefly-cashflow-engine) (installed from its `v0.1.0` tag). It combines the Firefly history (variable spending by category), active bills, planned payments, expected income and the current balance of your asset accounts. Planned items and the projection configuration are stored as Firefly user preferences (`costExplorer.projectionItems`, `costExplorer.cashflow`), so they are shared with other consumers of the engine. The MCP only validates parameters, calls the engine and formats the output; `today` is the local date according to `TZ`.
+
+| Tool | Description |
+|---|---|
+| `projection_get` | Compute the projection. `months` (1-60), `detail` (`summary`/`full`), `range_mode` (`min`/`mid`/`max`), `format` (`markdown`/`json`). With `scenario_items` it computes a what-if and **saves nothing** |
+| `projection_items_list` | List stored items (`kind`, `status`, `from`, `to`, `series_id`, `category`, `tax_period` filters) with the current `rev` and monthly totals |
+| `projection_items_upsert` | Create or replace one item (payment, income, categoryOverride, billAdjustment) |
+| `projection_items_replace_series` | Replace a whole payment series |
+| `projection_items_mark_paid` | Mark an item as paid linking Firefly journal ids (each must exist); `paid_amount` below the amount makes it partial |
+| `projection_items_delete` | Delete by `id` or by `series_id` |
+| `projection_items_export` | Export the items as `json` or `markdown` |
+| `projection_config_update` | Partial update of the configuration (`debtLinks`, `excludedCategories`, `subscriptionOnlyCategories`, `historyMonths`, ...); no `expected_rev` |
+
+Writes to the items list use optimistic concurrency: pass the `rev` returned by `projection_items_list` as `expected_rev`. If the list changed meanwhile the tool answers *"La lista cambió (rev actual N). Vuelve a leer con projection_items_list y repite."*. The `projection` category is part of the `full`, `default` (write), `reporting` and `budget` (read) presets.
 
 ## Development
 
