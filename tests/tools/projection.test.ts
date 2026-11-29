@@ -763,6 +763,7 @@ describe("projection tools", () => {
       for (const detail of ["summary", "full"] as const) {
         const md = TEXT(await handleProjectionGet(ctx, { months: 3, detail, format: "markdown" }));
         expect(md).toContain("## Saldo por cuenta (fin de mes)");
+        expect(md).toContain("### Saldo por cuenta antes del sueldo");
         expect(md).toContain("| Cuenta | Hoy |");
         expect(md).toContain("**Total**");
         expect(md).toContain("### Asignación de cuentas");

@@ -396,6 +396,22 @@ function accountBalancesSection(result: ProjectionResult, months: string[], dp: 
       ? "Control: suma por cuenta = saldo de cierre"
       : `⚠ Descuadre por cuenta: ${bad.map((x) => `${x.m} ${fmt(x.c, dp)}`).join(", ")}`
   );
+  // Where the money is at each month's minimum before income (the total equals "Mínimo antes del sueldo").
+  const mbi = result.minBeforeIncome;
+  if (ab.rows.length > 0 && ab.rows.every((r) => Array.isArray(r.minBeforeIncomePrimary))) {
+    out.push("### Saldo por cuenta antes del sueldo");
+    const minRows: { label: string; cell: (i: number) => string }[] = [
+      { label: "Fecha del mínimo", cell: (i) => mbi.date[i] ?? "inicio de mes" },
+      ...ab.rows.map((r) => ({
+        label: label(r),
+        cell: (i: number) => money(r.minBeforeIncome[i] ?? 0, r.minBeforeIncomePrimary[i] ?? 0, r.currency),
+      })),
+      { label: "**Total (mínimo antes del sueldo)**", cell: (i) => `**${fmt(mbi.value[i] ?? 0, dp)}**` },
+    ];
+    out.push(table(months, minRows, "Cuenta"));
+    const badMin = (ab.checkMinBeforeIncome ?? []).map((c, i) => ({ c, m: months[i] })).filter((x) => x.c !== 0);
+    if (badMin.length > 0) out.push(`⚠ Descuadre por cuenta antes del sueldo: ${badMin.map((x) => `${x.m} ${fmt(x.c, dp)}`).join(", ")}`);
+  }
   out.push("### Transferencias proyectadas");
   if (ab.transfers.length === 0) out.push("(ninguna)");
   else {
