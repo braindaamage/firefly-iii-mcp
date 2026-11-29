@@ -413,6 +413,26 @@ function fmt(n: number, dp: number): string {
   return n.toFixed(dp);
 }
 
+function breakdownSection(title: string, section: Section, rowId: string, dp: number): string | null {
+  const row = section.rows.find((r) => r.id === rowId);
+  if (!row?.breakdown || row.breakdown.length === 0) return null;
+  const parts: string[] = [`#### ${title}`];
+  for (const cat of row.breakdown) {
+    parts.push(
+      `**${cat.category}** ${fmt(cat.actual, dp)}\n\n` +
+        "| Fecha | Descripción | Cuenta | Importe | Journal |\n|---|---|---|---:|---|\n" +
+        cat.transactions
+          .map((t) => {
+            const amt = `${fmt(t.amount, dp)} ${t.currency}`;
+            const primary = t.amountPrimary !== t.amount ? ` (${fmt(t.amountPrimary, dp)})` : "";
+            return `| ${t.date} | ${esc(t.description)} | ${esc(t.accountName ?? "—")} | ${amt}${primary} | ${t.journalId} |`;
+          })
+          .join("\n")
+    );
+  }
+  return parts.join("\n\n");
+}
+
 function chunk<T>(arr: T[], size: number): { start: number; items: T[] }[] {
   const out: { start: number; items: T[] }[] = [];
   for (let i = 0; i < arr.length; i += size) out.push({ start: i, items: arr.slice(i, i + size) });
@@ -749,6 +769,10 @@ export function formatProjectionMarkdown(
     out.push(sectionTable("Gasto variable por categoría", result.variable, months, dp, true, cm.month));
     out.push(sectionTable("Suscripciones", result.bills, months, dp, true, cm.month));
     out.push(sectionTable("Pagos previstos (por serie o pago)", result.payments, months, dp, true, cm.month));
+    const bo = breakdownSection("Other outflows (mes en curso) por categoría", result.payments, "other-outflows", dp);
+    if (bo) out.push(bo);
+    const bi = breakdownSection("Other income (mes en curso) por categoría", result.income, "other-income", dp);
+    if (bi) out.push(bi);
   }
 
   return out.join("\n\n");
