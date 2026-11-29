@@ -310,7 +310,7 @@ export function formatProjectionMarkdown(result: ProjectionResult, detail: "summ
     ].join("\n")
   );
 
-  out.push("## Resumen mensual\n");
+  out.push("## Resumen mensual");
   const line = (label: string, arr: number[]) => ({ label, cell: (i: number) => fmt(arr[i] ?? 0, dp) });
   out.push(
     table(months, [
@@ -324,7 +324,7 @@ export function formatProjectionMarkdown(result: ProjectionResult, detail: "summ
     ])
   );
 
-  out.push("## Deudas\n");
+  out.push("## Deudas");
   if (result.debts.length === 0) out.push("(sin deudas)");
   else {
     out.push(
@@ -339,7 +339,7 @@ export function formatProjectionMarkdown(result: ProjectionResult, detail: "summ
     );
   }
 
-  out.push("## Necesidades por cuenta origen\n");
+  out.push("## Necesidades por cuenta origen");
   if (result.accountNeeds.length === 0) out.push("(ninguna)");
   else {
     out.push(
@@ -350,7 +350,7 @@ export function formatProjectionMarkdown(result: ProjectionResult, detail: "summ
     );
   }
 
-  out.push("## Avisos\n");
+  out.push("## Avisos");
   if (result.warnings.length === 0) out.push("(sin avisos)");
   else {
     out.push(
