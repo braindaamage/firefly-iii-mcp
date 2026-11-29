@@ -307,6 +307,57 @@ describe("projection tools", () => {
     });
   });
 
+  describe("cardInstallments (engine 0.8.0)", () => {
+    it("upserts and lists a cardInstallments item with fee labels and date filter", async () => {
+      const r = await rev();
+      const res = await handleProjectionItemsUpsert(ctx, {
+        item: {
+          id: "cuotas-tv",
+          kind: "cardInstallments",
+          status: "fixed",
+          cardAccountId: "7",
+          description: "Televisor",
+          firstMonth: "2099-03",
+          count: 3,
+          amount: 100,
+          fee: 5,
+          feeAlreadyCharged: true,
+          operation: "purchase",
+        } as Item,
+        expected_rev: r,
+      });
+      expect(res.isError, TEXT(res)).toBeFalsy();
+      const md = TEXT(await handleProjectionItemsList(ctx, { kind: "cardInstallments" }));
+      expect(md).toContain("desde 2099-03 ×3");
+      expect(md).toContain("100.00 + comisión 5.00 (comisión ya cobrada) (tarjeta)");
+      expect(md).toContain("tarjeta 7 · Televisor");
+      expect(TEXT(await handleProjectionItemsList(ctx, { from: "2099-05-10", to: "2099-06-01" }))).toContain("cuotas-tv");
+      expect(TEXT(await handleProjectionItemsList(ctx, { from: "2099-06-01" }))).not.toContain("cuotas-tv");
+      expect(TEXT(await handleProjectionItemsList(ctx, { to: "2099-02-28" }))).not.toContain("cuotas-tv");
+    });
+
+    it("round-trips card installmentFees in the config", async () => {
+      const accounts = {
+        incomeAccountId: "1",
+        fundAccountId: "2",
+        defaultAccountId: "1",
+        cards: [
+          {
+            accountId: "3",
+            cutDay: 20,
+            payDay: 5,
+            fromAccountId: "1",
+            rule: "statement" as const,
+            installmentFees: { purchase: [{ count: 6, pct: 1.5, minFee: 2 }], cash: [{ count: 12, pct: 3 }] },
+          },
+        ],
+      };
+      const res = await handleProjectionConfigUpdate(ctx, { patch: { accounts } });
+      expect(res.isError, TEXT(res)).toBeFalsy();
+      expect((await readConfig(engine)).accounts.cards[0]!.installmentFees).toEqual(accounts.cards[0]!.installmentFees);
+    });
+  });
+
   // ─── replace_series ───────────────────────────────────────────────────────
 
   describe("projection_items_replace_series", () => {
