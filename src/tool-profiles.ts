@@ -24,7 +24,8 @@ export type ToolCategory =
   | "search"
   | "autocomplete"
   | "reports"
-  | "attachments";
+  | "attachments"
+  | "projection";
 
 type AccessLevel = "read" | "write";
 
@@ -44,6 +45,7 @@ const ALL_CATEGORIES: ToolCategory[] = [
   "autocomplete",
   "reports",
   "attachments",
+  "projection",
 ];
 
 // ─── Tool Registry ────────────────────────────────────────────────────────────
@@ -183,6 +185,15 @@ export const TOOL_REGISTRY: Record<string, ToolMeta> = {
   attachments_update: { category: "attachments", level: "write" },
   attachments_delete: { category: "attachments", level: "write" },
   attachments_upload: { category: "attachments", level: "write" },
+  // projection (cash-flow projection, backed by firefly-cashflow-engine)
+  projection_get: { category: "projection", level: "read" },
+  projection_items_list: { category: "projection", level: "read" },
+  projection_items_export: { category: "projection", level: "read" },
+  projection_items_upsert: { category: "projection", level: "write" },
+  projection_items_replace_series: { category: "projection", level: "write" },
+  projection_items_mark_paid: { category: "projection", level: "write" },
+  projection_items_delete: { category: "projection", level: "write" },
+  projection_config_update: { category: "projection", level: "write" },
 };
 
 // ─── Preset Definitions ───────────────────────────────────────────────────────
@@ -211,6 +222,7 @@ const PRESETS: Record<ToolProfile, CategoryAccess[]> = {
     { category: "search", maxLevel: "read" },
     { category: "autocomplete", maxLevel: "read" },
     { category: "reports", maxLevel: "read" },
+    { category: "projection", maxLevel: "write" },
   ],
   reporting: ALL_CATEGORIES.map((c) => ({ category: c, maxLevel: "read" as const })),
   budget: [
@@ -220,6 +232,7 @@ const PRESETS: Record<ToolProfile, CategoryAccess[]> = {
     { category: "budgets", maxLevel: "write" },
     { category: "search", maxLevel: "read" },
     { category: "reports", maxLevel: "read" },
+    { category: "projection", maxLevel: "read" },
   ],
   automation: [
     { category: "accounts", maxLevel: "read" },
@@ -345,5 +358,5 @@ export function buildProfileSummary(
     })
     .join(", ");
 
-  return `Tool profile: "${profileEnv}" → ${registeredCount}/114 tools registered\n  ${categoryDetails}`;
+  return `Tool profile: "${profileEnv}" → ${registeredCount}/${Object.keys(TOOL_REGISTRY).length} tools registered\n  ${categoryDetails}`;
 }
