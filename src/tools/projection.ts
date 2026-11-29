@@ -112,7 +112,7 @@ export const ProjectionItemsListSchema = z.object({
 
 export const ProjectionItemsUpsertSchema = z.object({
   item: ItemSchema.describe(
-    "Item to create or replace (matched by id). kind: payment | income | categoryOverride | billAdjustment. categoryOverride replaces the automatic average of a category from `from` to `to` (YYYY-MM, inclusive); WITHOUT `to` it applies ONLY to the `from` month (for \"from then on\" use a far month such as 2030-12)"
+    "Item to create or replace (matched by id). kind: payment | income | categoryOverride | billAdjustment. categoryOverride replaces the automatic average of a category from `from` to `to` (YYYY-MM, inclusive); WITHOUT `to` it applies ONLY to the `from` month (for \"from then on\" use a far month such as 2030-12). billAdjustment, categoryOverride and repeating income accept `schedule`: amounts by month range inside one item ({from, to?, amount, range? only billAdjustment}); uncovered months use `amount`"
   ),
   expected_rev: ExpectedRev,
 });
@@ -248,6 +248,17 @@ function itemCurrency(item: Item): string {
   return item.kind === "billAdjustment" ? (item.currency ?? "(suscripción)") : item.currency;
 }
 
+function scheduleLabel(item: Item): string {
+  if (item.kind === "payment" || !item.schedule?.length) return "";
+  const parts = [...item.schedule]
+    .sort((a, b) => a.from.localeCompare(b.from))
+    .map((e) => {
+      const rng = "range" in e && e.range ? ` [${e.range.min}–${e.range.max}]` : "";
+      return `${e.to ? `${e.from}..${e.to}` : `desde ${e.from}`} ${e.amount.toFixed(2)}${rng}`;
+    });
+  return ` · tramos: ${parts.join("; ")}`;
+}
+
 function itemSeries(item: Item): string {
   return item.kind === "payment" && item.series ? `${item.series.id} ${item.series.n}/${item.series.of}` : "";
 }
@@ -288,7 +299,8 @@ function rowCell(row: Row, i: number, dp: number): string {
   if (!cell) return v;
   const marks = `${cell.manual ? "*" : ""}${cell.estimated ? "~" : ""}`;
   const range = cell.range ? ` (${fmt(cell.range.min, dp)}–${fmt(cell.range.max, dp)})` : "";
-  return `${marks}${v}${range}`;
+  const stretch = cell.scheduleFrom?.length ? ` [tramo ${cell.scheduleFrom.join(", ")}]` : "";
+  return `${marks}${v}${range}${stretch}`;
 }
 
 function sectionTable(title: string, section: Section, months: string[], dp: number): string {
@@ -380,7 +392,7 @@ export function formatProjectionMarkdown(result: ProjectionResult, detail: "summ
   }
 
   if (detail === "full") {
-    out.push("## Detalle\n\nMarcas: `*` importe manual (override), `~` estimado (con rango entre paréntesis).");
+    out.push("## Detalle\n\nMarcas: `*` importe manual (override), `~` estimado (con rango entre paréntesis), `[tramo AAAA-MM]` tramo del `schedule` aplicado.");
     out.push(sectionTable("Ingresos", result.income, months, dp));
     out.push(sectionTable("Gasto variable por categoría", result.variable, months, dp));
     out.push(sectionTable("Suscripciones", result.bills, months, dp));
@@ -493,7 +505,7 @@ export async function handleProjectionItemsList(
                 ? `${i.amount.toFixed(2)} (pagado ${i.paidAmount})`
                 : i.amount.toFixed(2);
               const rng = (i.kind === "payment" || i.kind === "billAdjustment") && i.range ? ` [${i.range.min}–${i.range.max}]` : "";
-              return `| ${i.id} | ${i.kind} | ${itemDateLabel(i)} | ${amount}${rng} ${itemCurrency(i)} | ${i.status} | ${itemSeries(i)} | ${esc(itemLabel(i))} |`;
+              return `| ${i.id} | ${i.kind} | ${itemDateLabel(i)} | ${amount}${rng} ${itemCurrency(i)}${scheduleLabel(i)} | ${i.status} | ${itemSeries(i)} | ${esc(itemLabel(i))} |`;
             })
             .join("\n")
       );
