@@ -79,7 +79,7 @@ Add to your `claude_desktop_config.json`:
 }
 ```
 
-Restart Claude Desktop. The 114 Firefly III tools will be available in every conversation.
+Restart Claude Desktop. The 122 Firefly III tools will be available in every conversation.
 
 ### Claude Desktop — remote HTTP transport
 
