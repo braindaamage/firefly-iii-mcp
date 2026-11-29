@@ -49,6 +49,14 @@ export function localToday(): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
+/** Wraps a fetch so every request carries a timeout signal (a signal already present is respected). */
+export function fetchWithTimeout(timeoutMs: number, base: typeof fetch = globalThis.fetch): FetchLike {
+  return (url, init) => {
+    const signal = (init as { signal?: AbortSignal } | undefined)?.signal ?? AbortSignal.timeout(timeoutMs);
+    return base(url, { ...init, signal }) as ReturnType<FetchLike>;
+  };
+}
+
 function engineClient(ctx: ProjectionContext): EngineClient {
   return createFireflyClient({ baseUrl: ctx.baseUrl, token: ctx.token, fetch: ctx.fetch });
 }
@@ -81,7 +89,13 @@ export const ProjectionGetSchema = z.object({
     .array(ItemSchema)
     .optional()
     .describe(
-      "What-if items: same id replaces a stored item, others are added, status 'paid' removes one. Nothing is saved"
+      "What-if items: same id replaces a stored item, others are added (ids must be unique). To remove stored items from the what-if use scenario_remove_ids; status 'paid' does NOT remove overrides or adjustments. Nothing is saved"
+    ),
+  scenario_remove_ids: z
+    .array(z.string().min(1))
+    .optional()
+    .describe(
+      "What-if: ids of stored items to leave out of this query only (e.g. a categoryOverride or billAdjustment). Unknown ids only produce a notice. Nothing is saved"
     ),
   format: z.enum(["markdown", "json"]).default("markdown").describe("Output format"),
 });
@@ -114,12 +128,14 @@ export const ProjectionItemsMarkPaidSchema = z.object({
   journal_ids: z
     .array(z.string().regex(/^\d+$/, "Journal ids are numeric strings"))
     .min(1)
-    .describe("Firefly transaction journal ids that paid it (each is checked to exist)"),
+    .describe("Firefly transaction journal ids of these payments (each is checked to exist); added to the ones already linked"),
   paid_amount: z
     .number()
     .positive()
     .optional()
-    .describe("Amount actually paid; lower than the item amount makes it 'partial'"),
+    .describe(
+      "Amount paid by THESE journals; it is ADDED to what the item already had paid. If the total reaches the item amount it becomes 'paid' (paying more is not an error); otherwise 'partial'. Omit = paid in full"
+    ),
   expected_rev: ExpectedRev,
 });
 
@@ -379,6 +395,18 @@ export async function handleProjectionGet(
   params: ProjectionGetParams
 ): Promise<CallToolResult> {
   try {
+    const scenarioItems = params.scenario_items as Item[] | undefined;
+    if (scenarioItems) {
+      const seen = new Set<string>();
+      const dup = new Set<string>();
+      for (const i of scenarioItems) (seen.has(i.id) ? dup : seen).add(i.id);
+      if (dup.size > 0) {
+        return fail(
+          `Error computing projection: scenario_items tiene ids repetidos (${[...dup].join(", ")}). Cada id debe aparecer una sola vez.`
+        );
+      }
+    }
+    const removeIds = [...new Set(params.scenario_remove_ids ?? [])];
     const today = (ctx.today ?? localToday)();
     const data = await loadProjectionData({
       baseUrl: ctx.baseUrl,
@@ -387,17 +415,28 @@ export async function handleProjectionGet(
       today,
       ...(params.scenario_items ? { extraItems: params.scenario_items as Item[] } : {}),
     });
+    const storedIds = new Set(data.itemsDoc.items.map((i) => i.id));
+    const unknownRemove = removeIds.filter((id) => !storedIds.has(id));
+    const removeSet = new Set(removeIds);
     const result = computeProjection({
       today: data.today,
       data,
       config: data.config,
-      items: data.itemsDoc.items,
+      items: removeSet.size > 0 ? data.itemsDoc.items.filter((i) => !removeSet.has(i.id)) : data.itemsDoc.items,
       ...(params.scenario_items ? { scenarioItems: params.scenario_items as Item[] } : {}),
       ...(params.months !== undefined ? { horizonMonths: params.months } : {}),
       ...(params.range_mode ? { rangeMode: params.range_mode } : {}),
     });
+    if (removeIds.length > 0) result.meta.scenario = true;
     if (params.format === "json") return text(json(result));
-    return text(formatProjectionMarkdown(result, params.detail ?? "summary"));
+    const md = formatProjectionMarkdown(result, params.detail ?? "summary");
+    if (removeIds.length === 0) return text(md);
+    const notes = [
+      `- Items guardados quitados solo en esta consulta: ${removeIds.filter((id) => storedIds.has(id)).join(", ") || "(ninguno)"}`,
+      ...(unknownRemove.length > 0 ? [`- Aviso: scenario_remove_ids sin item guardado con ese id: ${unknownRemove.join(", ")}`] : []),
+    ].join("\n");
+    const at = md.indexOf("\n\n## Resumen mensual");
+    return text(at < 0 ? `${md}\n\n${notes}` : `${md.slice(0, at)}\n${notes}${md.slice(at)}`);
   } catch (error) {
     return projectionError("computing projection", error);
   }
@@ -413,6 +452,13 @@ function matchesDateFilter(item: Item, from?: string, to?: string): boolean {
     const end = item.to ?? item.from;
     if (from && end < from.slice(0, 7)) return false;
     if (to && start > to.slice(0, 7)) return false;
+    return true;
+  }
+  if (item.kind === "income" && item.repeat) {
+    // Repeating income covers [date, until ?? infinity]: overlap with [from, to].
+    const until = item.repeat.until;
+    if (from && until && until < from) return false;
+    if (to && item.date > to) return false;
     return true;
   }
   const date = item.kind === "billAdjustment" ? item.from : item.date;
@@ -540,13 +586,24 @@ export async function handleProjectionItemsMarkPaid(
     }
     const doc = await readItems(client);
     const now = nowIso();
+    // paid_amount is what THESE journals paid: it adds to the previous paidAmount.
+    // Reaching the item amount means paid in full (engine: no paidAmount => 'paid').
+    let paidAmount: number | undefined = params.paid_amount;
+    const current = doc.items.find((i) => i.id === params.id);
+    if (paidAmount !== undefined && current && current.kind === "payment") {
+      const previous = current.status === "partial" ? (current.paidAmount ?? 0) : current.status === "paid" ? current.amount : 0;
+      const total = Math.round((previous + paidAmount) * 1e6) / 1e6;
+      paidAmount = total >= current.amount ? undefined : total;
+    } else if (paidAmount !== undefined && current && current.kind === "income" && paidAmount >= current.amount) {
+      paidAmount = undefined;
+    }
     const { doc: next } = applyItemsOperation(
       doc,
       {
         op: "markPaid",
         id: params.id,
         journalIds: params.journal_ids,
-        ...(params.paid_amount !== undefined ? { paidAmount: params.paid_amount } : {}),
+        ...(paidAmount !== undefined ? { paidAmount } : {}),
       },
       { now }
     );
@@ -575,6 +632,13 @@ export async function handleProjectionItemsDelete(
         : { op: "deleteSeries", seriesId: params.series_id! },
       { now: nowIso() }
     );
+    if (removed.length === 0) {
+      return fail(
+        params.id !== undefined
+          ? `Error deleting projection items: no existe ningún item con id "${params.id}". No se escribió nada.`
+          : `Error deleting projection items: no existe ninguna serie "${params.series_id}". No se escribió nada.`
+      );
+    }
     const saved = await writeItems(client, next, params.expected_rev);
     return text(
       `Borrados ${removed.length} item(s): ${removed.map((i) => i.id).join(", ") || "(ninguno)"}. Nuevo rev: ${saved.rev}`

@@ -21,6 +21,7 @@ import {
   handleProjectionItemsExport,
   handleProjectionConfigUpdate,
   localToday,
+  fetchWithTimeout,
   ProjectionItemsUpsertSchema,
   ProjectionItemsMarkPaidSchema,
   ProjectionConfigUpdateSchema,
@@ -239,6 +240,22 @@ describe("projection tools", () => {
       expect(byKind).toContain("0 de 4 items");
     });
 
+    it("filters repeating income by overlap of [date, until ?? infinity]", async () => {
+      let r = await rev();
+      const inc = (id: string, repeat: Record<string, unknown>) =>
+        ({ id, kind: "income", status: "fixed", date: "2030-03-10", amount: 1000, currency: "EUR", description: id, repeat }) as Item;
+      for (const i of [inc("inc-open", { every: "month" }), inc("inc-closed", { every: "month", until: "2030-06-10" })]) {
+        await handleProjectionItemsUpsert(ctx, { item: i, expected_rev: r });
+        r += 1;
+      }
+      const late = TEXT(await handleProjectionItemsList(ctx, { from: "2031-01-01", to: "2031-12-31" }));
+      expect(late).toContain("1 de 2");
+      expect(late).toContain("| inc-open |");
+      expect(late).not.toContain("| inc-closed |");
+      expect(TEXT(await handleProjectionItemsList(ctx, { from: "2030-05-01", to: "2030-05-31" }))).toContain("2 de 2");
+      expect(TEXT(await handleProjectionItemsList(ctx, { to: "2030-02-28" }))).toContain("0 de 2");
+    });
+
     it("compares category overrides by month", async () => {
       const r = await rev();
       await handleProjectionItemsUpsert(ctx, {
@@ -327,6 +344,41 @@ describe("projection tools", () => {
       expect(partial.paidAmount).toBe(40);
     });
 
+    it("paid_amount adds up across calls, links journals without duplicates and overpaying marks paid", async () => {
+      const mk = async (amount: string) => {
+        const tx = await createTestTransaction(mcpClient, { amount, description: "Pago acumulado", source_id: sourceId, source_name: undefined });
+        createdTransactions.push(Number(tx.id));
+        return String(
+          (tx.attributes as { transactions: { transaction_journal_id: string }[] }).transactions[0]!.transaction_journal_id
+        );
+      };
+      const j1 = await mk("30.00");
+      const j2 = await mk("30.00");
+      const j3 = await mk("80.00");
+      let r = await rev();
+      await handleProjectionItemsUpsert(ctx, { item: payment({ id: "acc" }) as Item, expected_rev: r });
+      r += 1;
+      type P = { status: string; paidAmount?: number; paidJournals: string[] };
+      const get = async () => (await readItems(engine)).items.find((i) => i.id === "acc") as unknown as P;
+
+      let res = await handleProjectionItemsMarkPaid(ctx, { id: "acc", journal_ids: [j1], paid_amount: 30, expected_rev: r });
+      expect(res.isError, TEXT(res)).toBeFalsy();
+      r += 1;
+      expect(await get()).toMatchObject({ status: "partial", paidAmount: 30, paidJournals: [j1] });
+
+      res = await handleProjectionItemsMarkPaid(ctx, { id: "acc", journal_ids: [j1, j2], paid_amount: 30, expected_rev: r });
+      expect(res.isError, TEXT(res)).toBeFalsy();
+      r += 1;
+      expect(await get()).toMatchObject({ status: "partial", paidAmount: 60, paidJournals: [j1, j2] });
+
+      res = await handleProjectionItemsMarkPaid(ctx, { id: "acc", journal_ids: [j3], paid_amount: 80, expected_rev: r });
+      expect(res.isError, TEXT(res)).toBeFalsy();
+      const done = await get();
+      expect(done.status).toBe("paid");
+      expect(done.paidAmount).toBeUndefined();
+      expect(done.paidJournals).toEqual([j1, j2, j3]);
+    });
+
     it("fails clearly when the journal does not exist and does not write", async () => {
       const r = await rev();
       await handleProjectionItemsUpsert(ctx, { item: payment() as Item, expected_rev: r });
@@ -395,6 +447,18 @@ describe("projection tools", () => {
       expect((await handleProjectionItemsDelete(ctx, { expected_rev: r })).isError).toBe(true);
       expect((await handleProjectionItemsDelete(ctx, { id: "a", series_id: "b", expected_rev: r })).isError).toBe(true);
       expect(await rev()).toBe(r);
+    });
+
+    it("unknown id or series: clear error and the rev does not change", async () => {
+      const r = await seed();
+      const byId = await handleProjectionItemsDelete(ctx, { id: "ghost", expected_rev: r });
+      expect(byId.isError).toBe(true);
+      expect(TEXT(byId)).toContain("ghost");
+      const bySeries = await handleProjectionItemsDelete(ctx, { series_id: "no-series", expected_rev: r });
+      expect(bySeries.isError).toBe(true);
+      expect(TEXT(bySeries)).toContain("no-series");
+      expect(await rev()).toBe(r);
+      expect((await readItems(engine)).items).toHaveLength(3);
     });
 
     it("fails on unknown id and on stale rev", async () => {
@@ -609,6 +673,57 @@ describe("projection tools", () => {
       };
       expect(await get("min")).toBeCloseTo(80, 2);
       expect(await get("max")).toBeCloseTo(200, 2);
+    });
+
+    it("scenario_items with repeated ids is rejected", async () => {
+      const dup = { id: "dup", kind: "payment" as const, status: "fixed" as const, date: addDays(today, 40), amount: 10, currency: "EUR", description: "x" };
+      const res = await handleProjectionGet(ctx, { detail: "summary", format: "markdown", scenario_items: [dup, { ...dup, amount: 20 }] });
+      expect(res.isError).toBe(true);
+      expect(TEXT(res)).toContain("dup");
+      expect(TEXT(res)).toContain("repetidos");
+    });
+
+    it("scenario_remove_ids removes stored items only in that query, flags scenario and warns about unknown ids", async () => {
+      const { payMonth } = await seedForGet();
+      const before = await rev();
+      const base = JSON.parse(TEXT(await handleProjectionGet(ctx, { months: 6, format: "json", detail: "summary" })));
+      const idx = base.months.indexOf(payMonth);
+      expect(base.payments.total[idx]).toBeGreaterThanOrEqual(777.77);
+
+      const res = await handleProjectionGet(ctx, {
+        months: 6,
+        format: "json",
+        detail: "summary",
+        scenario_remove_ids: ["marker-pay"],
+      });
+      const out = JSON.parse(TEXT(res));
+      expect(out.meta.scenario).toBe(true);
+      expect(out.payments.total[idx]).toBeCloseTo(base.payments.total[idx] - 777.77, 2);
+
+      const md = TEXT(
+        await handleProjectionGet(ctx, { months: 6, format: "markdown", detail: "summary", scenario_remove_ids: ["marker-pay", "no-such-id"] })
+      );
+      expect(md).toContain("ESCENARIO, no guardado");
+      expect(md).toContain("marker-pay");
+      expect(md).toMatch(/Aviso: scenario_remove_ids.*no-such-id/);
+
+      // Nothing persisted.
+      expect(await rev()).toBe(before);
+      expect((await readItems(engine)).items.some((i) => i.id === "marker-pay")).toBe(true);
+    });
+
+    it("fetchWithTimeout adds a timeout signal that aborts, and respects an existing signal", async () => {
+      let seen: AbortSignal | undefined;
+      const base = ((_u: string, init?: { signal?: AbortSignal }) => {
+        seen = init?.signal;
+        return new Promise((_res, rej) => seen!.addEventListener("abort", () => rej(new Error("aborted"))));
+      }) as unknown as typeof fetch;
+      await expect(fetchWithTimeout(20, base)("http://x")).rejects.toThrow("aborted");
+      expect(seen).toBeInstanceOf(AbortSignal);
+      const own = new AbortController();
+      void fetchWithTimeout(20, base)("http://x", { signal: own.signal } as never).catch(() => undefined);
+      expect(seen).toBe(own.signal);
+      own.abort();
     });
 
     it("returns isError when Firefly is unreachable", async () => {
