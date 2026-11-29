@@ -1148,6 +1148,12 @@ describe("projection tools", () => {
       });
       const md = TEXT(await handleProjectionGet(ctx, { months: 6, detail: "summary", format: "markdown", scenario: id }));
       expect(md).toContain("**Escenario guardado:** escenario \"Escenario test F\"");
+      expect(md).toContain("## Hitos");
+      expect(md).toContain("- Fin de deudas:");
+      expect(md).toContain("- Caja antes del sueldo ≥ 0 de forma sostenida desde:");
+      expect(md).toContain("- Mínimo total antes del sueldo ≥ 0 sostenido desde:");
+      expect(md).toContain("- Ahorro medio tras la última deuda:");
+      expect(md.indexOf("## Hitos")).toBeLessThan(md.indexOf("## Mes en curso"));
       expect(md).not.toContain("## Comparación de escenarios");
       const baseJson = JSON.parse(TEXT(await handleProjectionGet(ctx, { months: 6, detail: "summary", format: "json" })));
       const scnJson = JSON.parse(TEXT(await handleProjectionGet(ctx, { months: 6, detail: "summary", format: "json", scenario: id })));
@@ -1160,6 +1166,7 @@ describe("projection tools", () => {
       expect(cmp).toContain("## Comparación de escenarios");
       expect(cmp).toContain("Diferencia vs Base al final");
       expect(cmp).toContain("### Mes de pago de las deudas");
+      expect(cmp).toContain("### Hitos por escenario");
       expect(cmp).toContain("### Saldo al cierre por mes");
       expect(cmp).toContain("Peor caja antes del sueldo (mes)");
       expect(cmp).toContain("Meses con caja negativa");

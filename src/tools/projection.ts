@@ -589,6 +589,33 @@ function accountBalancesSection(result: ProjectionResult, months: string[], dp: 
   return out.join("\n\n");
 }
 
+function milestonesSection(result: ProjectionResult, dp: number): string {
+  const m = result.milestones;
+  const lastMonth = result.months[result.months.length - 1] ?? "";
+  const no = "no dentro del horizonte";
+  const debts =
+    m.debts.length === 0
+      ? "(sin deudas)"
+      : m.debts
+          .map((d) =>
+            d.beyondHorizon
+              ? `${d.label} → más allá de ${lastMonth}${d.projectedEndDate ? ` (fin previsto ${d.projectedEndDate})` : ""}`
+              : `${d.label} → ${d.payoffMonth}`
+          )
+          .join(" · ");
+  return [
+    "## Hitos",
+    [
+      `- Fin de deudas: ${debts}`,
+      `- Caja antes del sueldo ≥ 0 de forma sostenida desde: ${m.cashPositiveFrom ?? no} · peor caja ${fmt(m.worstCash.value, dp)} en ${m.worstCash.month}`,
+      `- Mínimo total antes del sueldo ≥ 0 sostenido desde: ${m.totalPositiveFrom ?? no}`,
+      m.savings
+        ? `- Ahorro medio tras la última deuda: +${fmt(m.savings.monthlyAverage, dp)}/mes (${m.savings.months} meses, desde ${m.savings.fromMonth}; neto con impuestos)`
+        : "- Ahorro medio tras la última deuda: no hay meses sin deudas en el horizonte",
+    ].join("\n"),
+  ].join("\n\n");
+}
+
 export function formatProjectionMarkdown(
   result: ProjectionResult,
   detail: "summary" | "full",
@@ -621,6 +648,8 @@ export function formatProjectionMarkdown(
         : []),
     ].join("\n")
   );
+
+  out.push(milestonesSection(result, dp));
 
   const cm = result.currentMonth;
   const cmRow = (label: string, plan: number, actual: number, pending: number | undefined) =>
@@ -785,6 +814,26 @@ function comparisonSection(rows: ReturnType<typeof compareScenarios>, months: st
           .join("\n")
     );
   }
+
+  out.push("### Hitos por escenario");
+  const msDebts = new Map<string, string>();
+  for (const r of rows) for (const d of r.milestones.debts) if (!msDebts.has(d.id)) msDebts.set(d.id, d.label);
+  const msNo = "> horizonte";
+  out.push(
+    `| Escenario | Caja ≥ 0 desde | Mínimo ≥ 0 desde | Peor caja (mes) | Ahorro medio/mes (meses) |${[...msDebts.values()].map((l) => ` ${esc(l)} |`).join("")}\n` +
+      `|---|---|---|---:|---:|${[...msDebts.keys()].map(() => "---:|").join("")}\n` +
+      rows
+        .map((r) => {
+          const m = r.milestones;
+          const sv = m.savings ? `${fmt(m.savings.monthlyAverage, dp)} (${m.savings.months})` : "—";
+          const cells = [...msDebts.keys()].map((id) => {
+            const d = m.debts.find((x) => x.id === id);
+            return d === undefined ? "—" : d.beyondHorizon ? msNo : (d.payoffMonth ?? msNo);
+          });
+          return `| ${esc(r.name)} | ${m.cashPositiveFrom ?? msNo} | ${m.totalPositiveFrom ?? msNo} | ${fmt(m.worstCash.value, dp)} (${m.worstCash.month}) | ${sv} |${cells.map((c) => ` ${c} |`).join("")}`;
+        })
+        .join("\n")
+  );
 
   out.push("### Saldo al cierre por mes");
   out.push(table(months, rows.map((r) => ({ label: r.name, cell: (i: number) => fmt(r.closingBalance[i] ?? 0, dp) })), "Escenario"));
