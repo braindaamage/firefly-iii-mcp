@@ -571,6 +571,30 @@ describe("projection tools", () => {
       expect(plain).not.toContain("1234.56");
     });
 
+    it("scenario_items in a foreign currency get their exchange rate (extraItems)", async () => {
+      const month = addDays(today, 40).slice(0, 7);
+      const res = await handleProjectionGet(ctx, {
+        months: 3,
+        format: "json",
+        detail: "summary",
+        scenario_items: [
+          {
+            id: "usd-what-if",
+            kind: "payment",
+            status: "fixed",
+            date: addDays(today, 40),
+            amount: 100,
+            currency: "USD",
+            description: "USD hipotético",
+          },
+        ],
+      });
+      const result = JSON.parse(TEXT(res));
+      expect(result.warnings.some((w: { code: string; currency?: string }) => w.code === "missingRate" && w.currency === "USD")).toBe(false);
+      expect(result.payments.total[result.months.indexOf(month)]).toBeGreaterThan(0);
+      expect(result.meta.ratesUsed.USD).toBeDefined();
+    });
+
     it("range_mode changes ranged payments", async () => {
       const r = await rev();
       await handleProjectionItemsUpsert(ctx, {

@@ -463,7 +463,7 @@ Bill notes:
 
 ### Cash-flow projection (8 tools)
 
-Monthly cash-flow projection built on [`firefly-cashflow-engine`](https://github.com/braindaamage/firefly-cashflow-engine) (installed from its `v0.1.0` tag). It combines the Firefly history (variable spending by category), active bills, planned payments, expected income and the current balance of your asset accounts. Planned items and the projection configuration are stored as Firefly user preferences (`costExplorer.projectionItems`, `costExplorer.cashflow`), so they are shared with other consumers of the engine. The MCP only validates parameters, calls the engine and formats the output; `today` is the local date according to `TZ`.
+Monthly cash-flow projection built on [`firefly-cashflow-engine`](https://github.com/braindaamage/firefly-cashflow-engine) (installed from its `v0.1.1` tag). It combines the Firefly history (variable spending by category), active bills, planned payments, expected income and the current balance of your asset accounts. Planned items and the projection configuration are stored as Firefly user preferences (`costExplorer.projectionItems`, `costExplorer.cashflow`), so they are shared with other consumers of the engine. The MCP only validates parameters, calls the engine and formats the output; `today` is the local date according to `TZ`.
 
 | Tool | Description |
 |---|---|

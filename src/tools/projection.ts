@@ -385,6 +385,7 @@ export async function handleProjectionGet(
       token: ctx.token,
       fetch: ctx.fetch,
       today,
+      ...(params.scenario_items ? { extraItems: params.scenario_items as Item[] } : {}),
     });
     const result = computeProjection({
       today: data.today,
