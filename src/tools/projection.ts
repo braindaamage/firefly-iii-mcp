@@ -374,11 +374,31 @@ function accountBalancesSection(result: ProjectionResult, months: string[], dp: 
   const money = (v: number, vPrimary: number, cur: string) =>
     cur === primary ? fmt(v, dp) : `${fmt(v, 2)} ${cur} (${fmt(vPrimary, dp)})`;
   const names = new Map(ab.rows.map((r) => [r.id, label(r)]));
-  const rows: { label: string; cell: (i: number) => string; lead?: string[] }[] = ab.rows.map((r) => ({
-    label: label(r),
-    cell: (i: number) => money(r.endOfMonth[i] ?? 0, r.endOfMonthPrimary[i] ?? 0, r.currency),
-    lead: [money(r.start, r.startPrimary, r.currency)],
-  }));
+  const rows: { label: string; cell: (i: number) => string; lead?: string[] }[] = ab.rows.flatMap((r) => {
+    const main = {
+      label: label(r),
+      cell: (i: number) => money(r.endOfMonth[i] ?? 0, r.endOfMonthPrimary[i] ?? 0, r.currency),
+      lead: [money(r.start, r.startPrimary, r.currency)],
+    };
+    const c = r.kind === "card" ? r.card : undefined;
+    if (!c) return [main];
+    // Monthly detail sub-rows: informational only, never part of the Total row.
+    const sub = (name: string, v: number[], vp: number[]) => ({
+      label: `↳ ${name}`,
+      cell: (i: number) => money(v[i] ?? 0, vp[i] ?? 0, r.currency),
+      lead: [""],
+    });
+    return [
+      main,
+      sub("Pago del mes", c.payment, c.paymentPrimary),
+      ...(c.hasInstallments
+        ? [
+            sub("de lo cual cuotas", c.installments, c.installmentsPrimary),
+            sub("Cuotas pendientes", c.installmentsRemaining, c.installmentsRemainingPrimary),
+          ]
+        : []),
+    ];
+  });
   rows.push({
     label: "**Total**",
     cell: (i) => `**${fmt(ab.rows.reduce((a, r) => a + (r.endOfMonthPrimary[i] ?? 0), 0), dp)}**`,
