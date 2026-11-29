@@ -9,7 +9,7 @@ import {
   emptyItemsDoc,
   FireflyApiError,
 } from "firefly-cashflow-engine";
-import type { FireflyClient as EngineClient, Item, ProjectionResult } from "firefly-cashflow-engine";
+import type { FireflyClient as EngineClient, Item, ProjectionResult, Row } from "firefly-cashflow-engine";
 import { FireflyClient } from "../../src/client/firefly-client.js";
 import {
   handleProjectionGet,
@@ -814,6 +814,59 @@ describe("projection tools", () => {
       expect(noInst).toContain("↳ Pago del mes");
       expect(noInst).not.toContain("↳ de lo cual cuotas");
       expect(noInst).not.toContain("↳ Cuotas pendientes");
+    });
+
+    it("renders other-outflows/other-income breakdown (engine 0.15.0) only in full", async () => {
+      await seedForGet();
+      const result = JSON.parse(TEXT(await handleProjectionGet(ctx, { months: 3, format: "json" }))) as ProjectionResult;
+      const n = result.months.length;
+      const mkRow = (id: string, label: string, breakdown: NonNullable<Row["breakdown"]>) => ({
+        id,
+        label,
+        values: Array<number>(n).fill(0),
+        cells: Array<null>(n).fill(null),
+        plan: 0,
+        actual: breakdown.reduce((a, c) => a + c.actual, 0),
+        breakdown,
+      });
+      const tx = (journalId: string, description: string, amount: number, currency: string, amountPrimary: number) => ({
+        journalId,
+        groupId: "g" + journalId,
+        date: "2026-11-10",
+        description,
+        accountId: "1",
+        accountName: "Cuenta | X",
+        amount,
+        currency,
+        amountPrimary,
+      });
+      const synthetic: ProjectionResult = {
+        ...result,
+        payments: {
+          ...result.payments,
+          rows: [
+            ...result.payments.rows.filter((r) => r.id !== "other-outflows"),
+            mkRow("other-outflows", "Other outflows", [
+              { category: "Comida", actual: 50, transactions: [tx("901", "Compra sintetica", 50, "EUR", 50), tx("902", "Cena", 10, "USD", 9)] },
+            ]),
+          ],
+        },
+        income: {
+          ...result.income,
+          rows: [...result.income.rows.filter((r) => r.id !== "other-income"), mkRow("other-income", "Other income", [{ category: "Venta", actual: 20, transactions: [tx("903", "Venta bici", 20, "EUR", 20)] }])],
+        },
+      };
+      const full = formatProjectionMarkdown(synthetic, "full");
+      expect(full).toContain("#### Other outflows (mes en curso) por categoría");
+      expect(full).toContain("#### Other income (mes en curso) por categoría");
+      expect(full).toContain("**Comida** 50.00");
+      expect(full).toContain("**Venta** 20.00");
+      expect(full).toContain("| Fecha | Descripción | Cuenta | Importe | Journal |");
+      expect(full).toMatch(/\| 2026-11-10 \| Compra sintetica \| Cuenta \\\| X \| 50\.00 EUR \| 901 \|/);
+      expect(full).toMatch(/\| 10\.00 USD \(9\.00\) \| 902 \|/);
+      const summary = formatProjectionMarkdown(synthetic, "summary");
+      expect(summary).not.toContain("por categoría");
+      expect(summary).not.toContain("Compra sintetica");
     });
 
     it("renders the balance-by-account section in summary and full", async () => {
