@@ -112,7 +112,7 @@ export const ProjectionItemsListSchema = z.object({
 
 export const ProjectionItemsUpsertSchema = z.object({
   item: ItemSchema.describe(
-    "Item to create or replace (matched by id). kind: payment | income | categoryOverride | billAdjustment. categoryOverride replaces the automatic average of a category from `from` to `to` (YYYY-MM, inclusive); WITHOUT `to` it applies ONLY to the `from` month (for \"from then on\" use a far month such as 2030-12). billAdjustment, categoryOverride and repeating income accept `schedule`: amounts by month range inside one item ({from, to?, amount, range? only billAdjustment}); uncovered months use `amount`"
+    "Item to create or replace (matched by id). kind: payment | income | categoryOverride | billAdjustment. categoryOverride replaces the automatic average of a category from `from` to `to` (YYYY-MM, inclusive); WITHOUT `to` it applies ONLY to the `from` month (for \"from then on\" use a far month such as 2030-12). billAdjustment, categoryOverride and repeating income accept `schedule`: amounts by month range inside one item ({from, to?, amount, range? only billAdjustment}); uncovered months use `amount`. billAdjustment amounts may be 0 (no charge); `extendsBill: true` + `until` projects the bill's cadence inside the adjustment window even after the bill's end_date"
   ),
   expected_rev: ExpectedRev,
 });
@@ -240,7 +240,7 @@ function itemLabel(item: Item): string {
     case "categoryOverride":
       return `${item.category}${item.description ? ` · ${item.description}` : ""}`;
     case "billAdjustment":
-      return `suscripción ${item.billId}${item.description ? ` · ${item.description}` : ""}`;
+      return `suscripción ${item.billId}${item.description ? ` · ${item.description}` : ""}${item.extendsBill ? " (extiende la suscripción)" : ""}`;
   }
 }
 
