@@ -59,7 +59,7 @@ describe("MCP server E2E", () => {
   describe("tool listing", () => {
     it("should list exactly 122 tools", async () => {
       const result = await client.listTools();
-      expect(result.tools).toHaveLength(122);
+      expect(result.tools).toHaveLength(127);
     });
 
     it("should include all expected tool categories", async () => {
@@ -78,6 +78,7 @@ describe("MCP server E2E", () => {
         "attachments_list", "attachments_get", "attachments_create", "attachments_upload", "attachments_download",
         "projection_get", "projection_items_list", "projection_items_upsert", "projection_items_replace_series",
         "projection_items_mark_paid", "projection_items_delete", "projection_items_export", "projection_config_update",
+        "projection_scenarios_list", "projection_scenario_create", "projection_scenario_rename", "projection_scenario_delete", "projection_scenario_diff",
       ];
       for (const name of expected) {
         expect(names, `Missing tool: ${name}`).toContain(name);
