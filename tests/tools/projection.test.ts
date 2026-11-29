@@ -1,0 +1,737 @@
+import { describe, it, expect, beforeAll, beforeEach, afterAll } from "vitest";
+import {
+  createFireflyClient,
+  readItems,
+  writeItems,
+  readConfig,
+  writeConfig,
+  defaultConfig,
+  emptyItemsDoc,
+  FireflyApiError,
+} from "firefly-cashflow-engine";
+import type { FireflyClient as EngineClient, Item } from "firefly-cashflow-engine";
+import { FireflyClient } from "../../src/client/firefly-client.js";
+import {
+  handleProjectionGet,
+  handleProjectionItemsList,
+  handleProjectionItemsUpsert,
+  handleProjectionItemsReplaceSeries,
+  handleProjectionItemsMarkPaid,
+  handleProjectionItemsDelete,
+  handleProjectionItemsExport,
+  handleProjectionConfigUpdate,
+  localToday,
+  fetchWithTimeout,
+  ProjectionItemsUpsertSchema,
+  ProjectionItemsMarkPaidSchema,
+  ProjectionConfigUpdateSchema,
+} from "../../src/tools/projection.js";
+import type { ProjectionContext } from "../../src/tools/projection.js";
+import { createTestAccount, createTestTransaction, cleanup } from "../helpers.js";
+
+// Tests run against the LOCAL Firefly (.env.test), never production.
+const ITEMS_PREF = "costExplorer.projectionItems";
+const CONFIG_PREF = "costExplorer.cashflow";
+
+function addDays(date: string, days: number): string {
+  const d = new Date(`${date}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+const TEXT = (r: { content: { type: string; text?: string }[] }): string => r.content[0]!.text ?? "";
+
+describe("projection tools", () => {
+  let ctx: ProjectionContext;
+  let engine: EngineClient;
+  let mcpClient: FireflyClient;
+  let prevItems: unknown = null;
+  let prevConfig: unknown = null;
+  const createdTransactions: number[] = [];
+  const createdAccounts: number[] = [];
+  let sourceId = "";
+  const today = localToday();
+
+  async function rawPref(name: string): Promise<unknown> {
+    try {
+      const res = await engine.get<{ data: { attributes: { data: unknown } } }>(`/preferences/${name}`);
+      return res.data.attributes.data;
+    } catch (e) {
+      if (e instanceof FireflyApiError && e.status === 404) return null;
+      throw e;
+    }
+  }
+
+  async function putRaw(name: string, data: unknown): Promise<void> {
+    try {
+      await engine.put(`/preferences/${name}`, { data });
+    } catch (e) {
+      if (e instanceof FireflyApiError && e.status === 404) {
+        await engine.post("/preferences", { name, data });
+        return;
+      }
+      throw e;
+    }
+  }
+
+  /** Empties the items list and returns the new rev. */
+  async function reset(): Promise<number> {
+    const doc = await readItems(engine);
+    const saved = await writeItems(engine, { ...emptyItemsDoc(), items: [] }, doc.rev);
+    return saved.rev;
+  }
+
+  const rev = async () => (await readItems(engine)).rev;
+
+  beforeAll(async () => {
+    ctx = { baseUrl: process.env.FIREFLY_BASE_URL!, token: process.env.FIREFLY_API_TOKEN! };
+    engine = createFireflyClient({ baseUrl: ctx.baseUrl, token: ctx.token });
+    mcpClient = new FireflyClient(ctx.baseUrl, ctx.token);
+    const account = await createTestAccount(mcpClient);
+    createdAccounts.push(Number(account.id));
+    sourceId = account.id;
+    prevItems = await rawPref(ITEMS_PREF);
+    prevConfig = await rawPref(CONFIG_PREF);
+  });
+
+  beforeEach(async () => {
+    await reset();
+    await writeConfig(engine, defaultConfig());
+  });
+
+  afterAll(async () => {
+    await cleanup(mcpClient, { transactions: createdTransactions, accounts: createdAccounts });
+    // Restore the two preferences. Firefly's API cannot delete a preference, so
+    // if they did not exist before, leave neutral values (empty list / defaults).
+    // updatedAt must be a non-empty string: Firefly turns "" into null and the engine rejects it.
+    await putRaw(ITEMS_PREF, prevItems ?? { version: 1, rev: 0, updatedAt: new Date(0).toISOString(), items: [] });
+    await putRaw(CONFIG_PREF, prevConfig ?? defaultConfig());
+  });
+
+  const payment = (over: Record<string, unknown> = {}) => ({
+    id: "tax-m100-1",
+    kind: "payment" as const,
+    status: "fixed" as const,
+    date: addDays(today, 10),
+    amount: 100,
+    currency: "EUR",
+    description: "Cuota M100",
+    ...over,
+  });
+
+  // ─── upsert ───────────────────────────────────────────────────────────────
+
+  describe("projection_items_upsert", () => {
+    it("saves the four item kinds and bumps the rev each time", async () => {
+      let r = await rev();
+      const items = [
+        payment(),
+        {
+          id: "salary",
+          kind: "income" as const,
+          status: "fixed" as const,
+          date: addDays(today, 20),
+          amount: 2000,
+          currency: "EUR",
+          description: "Nómina",
+          repeat: { every: "month" as const },
+        },
+        {
+          id: "ov-food",
+          kind: "categoryOverride" as const,
+          status: "estimated" as const,
+          category: "Comida",
+          from: addDays(today, 40).slice(0, 7),
+          amount: 300,
+          currency: "EUR",
+        },
+        {
+          id: "adj-netflix",
+          kind: "billAdjustment" as const,
+          status: "estimated" as const,
+          billId: "1",
+          from: addDays(today, 30),
+          amount: 15,
+        },
+      ];
+      for (const item of items) {
+        const res = await handleProjectionItemsUpsert(ctx, { item: item as Item, expected_rev: r });
+        expect(res.isError, TEXT(res)).toBeFalsy();
+        expect(TEXT(res)).toContain(`Nuevo rev: ${r + 1}`);
+        expect(TEXT(res)).toContain(`"id": "${item.id}"`);
+        r += 1;
+      }
+      const doc = await readItems(engine);
+      expect(doc.items.map((i) => i.id).sort()).toEqual(["adj-netflix", "ov-food", "salary", "tax-m100-1"]);
+      expect(doc.items.every((i) => i.createdAt && i.updatedAt)).toBe(true);
+    });
+
+    it("replaces an item with the same id", async () => {
+      let r = await rev();
+      await handleProjectionItemsUpsert(ctx, { item: payment() as Item, expected_rev: r });
+      r += 1;
+      await handleProjectionItemsUpsert(ctx, { item: payment({ amount: 150 }) as Item, expected_rev: r });
+      const doc = await readItems(engine);
+      expect(doc.items).toHaveLength(1);
+      expect((doc.items[0] as { amount: number }).amount).toBe(150);
+    });
+
+    it("returns a readable conflict error on a stale rev and does not write", async () => {
+      const r = await rev();
+      const res = await handleProjectionItemsUpsert(ctx, { item: payment() as Item, expected_rev: r + 5 });
+      expect(res.isError).toBe(true);
+      expect(TEXT(res)).toBe(
+        `La lista cambió (rev actual ${r}). Vuelve a leer con projection_items_list y repite.`
+      );
+      expect(await rev()).toBe(r);
+    });
+
+    it("lists field and reason when the item is invalid", async () => {
+      const res = await handleProjectionItemsUpsert(ctx, {
+        item: payment({ status: "partial" }) as Item,
+        expected_rev: await rev(),
+      });
+      expect(res.isError).toBe(true);
+      expect(TEXT(res)).toContain("paidAmount");
+    });
+
+    it("schema rejects an invalid slug id", () => {
+      expect(ProjectionItemsUpsertSchema.safeParse({ item: payment({ id: "Bad Id" }), expected_rev: 0 }).success).toBe(false);
+    });
+  });
+
+  // ─── list ─────────────────────────────────────────────────────────────────
+
+  describe("projection_items_list", () => {
+    it("lists items with rev, filters and monthly totals", async () => {
+      let r = await rev();
+      const series = [1, 2, 3].map((n) =>
+        payment({
+          id: `m100-${n}`,
+          date: addDays(today, 10 + 31 * n),
+          series: { id: "m100", n, of: 3 },
+          tax: { model: "100", period: "2025" },
+        })
+      );
+      for (const s of [...series, payment({ id: "other", category: "Casa", amount: 7 })]) {
+        await handleProjectionItemsUpsert(ctx, { item: s as Item, expected_rev: r });
+        r += 1;
+      }
+      const all = TEXT(await handleProjectionItemsList(ctx, {}));
+      expect(all).toContain(`rev: ${r}`);
+      expect(all).toContain("m100-2");
+      expect(all).toContain("m100 2/3");
+      expect(all).toContain("| Mes | Moneda | Pagos | Ingresos |");
+
+      const bySeries = TEXT(await handleProjectionItemsList(ctx, { series_id: "m100" }));
+      expect(bySeries).toContain("3 de 4 items");
+      expect(bySeries).not.toContain("| other |");
+
+      const byCat = TEXT(await handleProjectionItemsList(ctx, { category: "Casa" }));
+      expect(byCat).toContain("1 de 4 items");
+
+      const byTax = TEXT(await handleProjectionItemsList(ctx, { tax_period: "2025" }));
+      expect(byTax).toContain("3 de 4 items");
+
+      const byDate = TEXT(await handleProjectionItemsList(ctx, { from: addDays(today, 10 + 31 * 2) }));
+      expect(byDate).toContain("2 de 4 items");
+
+      const byKind = TEXT(await handleProjectionItemsList(ctx, { kind: "income" }));
+      expect(byKind).toContain("0 de 4 items");
+    });
+
+    it("filters repeating income by overlap of [date, until ?? infinity]", async () => {
+      let r = await rev();
+      const inc = (id: string, repeat: Record<string, unknown>) =>
+        ({ id, kind: "income", status: "fixed", date: "2030-03-10", amount: 1000, currency: "EUR", description: id, repeat }) as Item;
+      for (const i of [inc("inc-open", { every: "month" }), inc("inc-closed", { every: "month", until: "2030-06-10" })]) {
+        await handleProjectionItemsUpsert(ctx, { item: i, expected_rev: r });
+        r += 1;
+      }
+      const late = TEXT(await handleProjectionItemsList(ctx, { from: "2031-01-01", to: "2031-12-31" }));
+      expect(late).toContain("1 de 2");
+      expect(late).toContain("| inc-open |");
+      expect(late).not.toContain("| inc-closed |");
+      expect(TEXT(await handleProjectionItemsList(ctx, { from: "2030-05-01", to: "2030-05-31" }))).toContain("2 de 2");
+      expect(TEXT(await handleProjectionItemsList(ctx, { to: "2030-02-28" }))).toContain("0 de 2");
+    });
+
+    it("compares category overrides by month", async () => {
+      const r = await rev();
+      await handleProjectionItemsUpsert(ctx, {
+        item: {
+          id: "ov",
+          kind: "categoryOverride",
+          status: "fixed",
+          category: "Comida",
+          from: "2030-03",
+          to: "2030-05",
+          amount: 100,
+          currency: "EUR",
+        } as Item,
+        expected_rev: r,
+      });
+      expect(TEXT(await handleProjectionItemsList(ctx, { from: "2030-05-20", to: "2030-06-30" }))).toContain("1 de 1");
+      expect(TEXT(await handleProjectionItemsList(ctx, { from: "2030-06-01" }))).toContain("0 de 1");
+      expect(TEXT(await handleProjectionItemsList(ctx, { to: "2030-02-28" }))).toContain("0 de 1");
+    });
+  });
+
+  // ─── replace_series ───────────────────────────────────────────────────────
+
+  describe("projection_items_replace_series", () => {
+    it("replaces the whole series and reports removed/added", async () => {
+      let r = await rev();
+      for (const n of [1, 2]) {
+        await handleProjectionItemsUpsert(ctx, {
+          item: payment({ id: `s-${n}`, series: { id: "s", n, of: 2 } }) as Item,
+          expected_rev: r,
+        });
+        r += 1;
+      }
+      const fresh = [1, 2, 3].map((n) => payment({ id: `new-${n}`, series: { id: "s", n, of: 3 } }) as Item);
+      const res = await handleProjectionItemsReplaceSeries(ctx, { series_id: "s", items: fresh, expected_rev: r });
+      expect(res.isError, TEXT(res)).toBeFalsy();
+      expect(TEXT(res)).toContain("quitados 2, añadidos 3");
+      expect(TEXT(res)).toContain(`Nuevo rev: ${r + 1}`);
+      const doc = await readItems(engine);
+      expect(doc.items.map((i) => i.id)).toEqual(["new-1", "new-2", "new-3"]);
+    });
+
+    it("rejects items outside the series", async () => {
+      const res = await handleProjectionItemsReplaceSeries(ctx, {
+        series_id: "s",
+        items: [payment({ id: "x", series: { id: "other", n: 1, of: 1 } }) as Item],
+        expected_rev: await rev(),
+      });
+      expect(res.isError).toBe(true);
+      expect(TEXT(res)).toContain("series.id");
+    });
+  });
+
+  // ─── mark_paid ────────────────────────────────────────────────────────────
+
+  describe("projection_items_mark_paid", () => {
+    it("marks as paid with a real journal and as partial with paid_amount", async () => {
+      const tx = await createTestTransaction(mcpClient, { amount: "100.00", description: "Pago M100 test", source_id: sourceId, source_name: undefined });
+      createdTransactions.push(Number(tx.id));
+      const journalId = String(
+        (tx.attributes as { transactions: { transaction_journal_id: string }[] }).transactions[0]!.transaction_journal_id
+      );
+      let r = await rev();
+      await handleProjectionItemsUpsert(ctx, { item: payment() as Item, expected_rev: r });
+      r += 1;
+      await handleProjectionItemsUpsert(ctx, { item: payment({ id: "other-pay" }) as Item, expected_rev: r });
+      r += 1;
+
+      const res = await handleProjectionItemsMarkPaid(ctx, { id: "tax-m100-1", journal_ids: [journalId], expected_rev: r });
+      expect(res.isError, TEXT(res)).toBeFalsy();
+      let doc = await readItems(engine);
+      const paid = doc.items.find((i) => i.id === "tax-m100-1") as { status: string; paidJournals: string[] };
+      expect(paid.status).toBe("paid");
+      expect(paid.paidJournals).toEqual([journalId]);
+
+      const part = await handleProjectionItemsMarkPaid(ctx, {
+        id: "other-pay",
+        journal_ids: [journalId],
+        paid_amount: 40,
+        expected_rev: r + 1,
+      });
+      expect(part.isError, TEXT(part)).toBeFalsy();
+      doc = await readItems(engine);
+      const partial = doc.items.find((i) => i.id === "other-pay") as { status: string; paidAmount: number };
+      expect(partial.status).toBe("partial");
+      expect(partial.paidAmount).toBe(40);
+    });
+
+    it("paid_amount adds up across calls, links journals without duplicates and overpaying marks paid", async () => {
+      const mk = async (amount: string) => {
+        const tx = await createTestTransaction(mcpClient, { amount, description: "Pago acumulado", source_id: sourceId, source_name: undefined });
+        createdTransactions.push(Number(tx.id));
+        return String(
+          (tx.attributes as { transactions: { transaction_journal_id: string }[] }).transactions[0]!.transaction_journal_id
+        );
+      };
+      const j1 = await mk("30.00");
+      const j2 = await mk("30.00");
+      const j3 = await mk("80.00");
+      let r = await rev();
+      await handleProjectionItemsUpsert(ctx, { item: payment({ id: "acc" }) as Item, expected_rev: r });
+      r += 1;
+      type P = { status: string; paidAmount?: number; paidJournals: string[] };
+      const get = async () => (await readItems(engine)).items.find((i) => i.id === "acc") as unknown as P;
+
+      let res = await handleProjectionItemsMarkPaid(ctx, { id: "acc", journal_ids: [j1], paid_amount: 30, expected_rev: r });
+      expect(res.isError, TEXT(res)).toBeFalsy();
+      r += 1;
+      expect(await get()).toMatchObject({ status: "partial", paidAmount: 30, paidJournals: [j1] });
+
+      res = await handleProjectionItemsMarkPaid(ctx, { id: "acc", journal_ids: [j1, j2], paid_amount: 30, expected_rev: r });
+      expect(res.isError, TEXT(res)).toBeFalsy();
+      r += 1;
+      expect(await get()).toMatchObject({ status: "partial", paidAmount: 60, paidJournals: [j1, j2] });
+
+      res = await handleProjectionItemsMarkPaid(ctx, { id: "acc", journal_ids: [j3], paid_amount: 80, expected_rev: r });
+      expect(res.isError, TEXT(res)).toBeFalsy();
+      const done = await get();
+      expect(done.status).toBe("paid");
+      expect(done.paidAmount).toBeUndefined();
+      expect(done.paidJournals).toEqual([j1, j2, j3]);
+    });
+
+    it("fails clearly when the journal does not exist and does not write", async () => {
+      const r = await rev();
+      await handleProjectionItemsUpsert(ctx, { item: payment() as Item, expected_rev: r });
+      const res = await handleProjectionItemsMarkPaid(ctx, {
+        id: "tax-m100-1",
+        journal_ids: ["99999999"],
+        expected_rev: r + 1,
+      });
+      expect(res.isError).toBe(true);
+      expect(TEXT(res)).toContain("99999999");
+      expect(TEXT(res)).toContain("no existe");
+      expect(await rev()).toBe(r + 1);
+    });
+
+    it("fails for an unknown item", async () => {
+      const tx = await createTestTransaction(mcpClient, { amount: "5.00", source_id: sourceId, source_name: undefined });
+      createdTransactions.push(Number(tx.id));
+      const jid = String(
+        (tx.attributes as { transactions: { transaction_journal_id: string }[] }).transactions[0]!.transaction_journal_id
+      );
+      const res = await handleProjectionItemsMarkPaid(ctx, { id: "nope", journal_ids: [jid], expected_rev: await rev() });
+      expect(res.isError).toBe(true);
+      expect(TEXT(res)).toContain("nope");
+    });
+
+    it("schema requires at least one numeric journal id", () => {
+      expect(ProjectionItemsMarkPaidSchema.safeParse({ id: "a", journal_ids: [], expected_rev: 0 }).success).toBe(false);
+      expect(ProjectionItemsMarkPaidSchema.safeParse({ id: "a", journal_ids: ["x"], expected_rev: 0 }).success).toBe(false);
+      expect(ProjectionItemsMarkPaidSchema.safeParse({ id: "a", journal_ids: ["12"], expected_rev: 0 }).success).toBe(true);
+    });
+  });
+
+  // ─── delete ───────────────────────────────────────────────────────────────
+
+  describe("projection_items_delete", () => {
+    async function seed(): Promise<number> {
+      let r = await rev();
+      for (const n of [1, 2]) {
+        await handleProjectionItemsUpsert(ctx, {
+          item: payment({ id: `d-${n}`, series: { id: "d", n, of: 2 } }) as Item,
+          expected_rev: r,
+        });
+        r += 1;
+      }
+      await handleProjectionItemsUpsert(ctx, { item: payment({ id: "solo" }) as Item, expected_rev: r });
+      return r + 1;
+    }
+
+    it("deletes by id", async () => {
+      const r = await seed();
+      const res = await handleProjectionItemsDelete(ctx, { id: "solo", expected_rev: r });
+      expect(res.isError, TEXT(res)).toBeFalsy();
+      expect(TEXT(res)).toContain("Borrados 1");
+      expect((await readItems(engine)).items.map((i) => i.id)).toEqual(["d-1", "d-2"]);
+    });
+
+    it("deletes by series", async () => {
+      const r = await seed();
+      const res = await handleProjectionItemsDelete(ctx, { series_id: "d", expected_rev: r });
+      expect(TEXT(res)).toContain("Borrados 2");
+      expect((await readItems(engine)).items.map((i) => i.id)).toEqual(["solo"]);
+    });
+
+    it("requires exactly one of id or series_id", async () => {
+      const r = await rev();
+      expect((await handleProjectionItemsDelete(ctx, { expected_rev: r })).isError).toBe(true);
+      expect((await handleProjectionItemsDelete(ctx, { id: "a", series_id: "b", expected_rev: r })).isError).toBe(true);
+      expect(await rev()).toBe(r);
+    });
+
+    it("unknown id or series: clear error and the rev does not change", async () => {
+      const r = await seed();
+      const byId = await handleProjectionItemsDelete(ctx, { id: "ghost", expected_rev: r });
+      expect(byId.isError).toBe(true);
+      expect(TEXT(byId)).toContain("ghost");
+      const bySeries = await handleProjectionItemsDelete(ctx, { series_id: "no-series", expected_rev: r });
+      expect(bySeries.isError).toBe(true);
+      expect(TEXT(bySeries)).toContain("no-series");
+      expect(await rev()).toBe(r);
+      expect((await readItems(engine)).items).toHaveLength(3);
+    });
+
+    it("fails on unknown id and on stale rev", async () => {
+      const r = await seed();
+      const unknown = await handleProjectionItemsDelete(ctx, { id: "ghost", expected_rev: r });
+      expect(unknown.isError).toBe(true);
+      expect(TEXT(unknown)).toContain("ghost");
+      const stale = await handleProjectionItemsDelete(ctx, { id: "solo", expected_rev: r - 1 });
+      expect(TEXT(stale)).toContain(`rev actual ${r}`);
+    });
+  });
+
+  // ─── export ───────────────────────────────────────────────────────────────
+
+  describe("projection_items_export", () => {
+    it("exports json and markdown", async () => {
+      await handleProjectionItemsUpsert(ctx, { item: payment() as Item, expected_rev: await rev() });
+      const j = await handleProjectionItemsExport(ctx, { format: "json" });
+      const doc = JSON.parse(TEXT(j));
+      expect(doc.items[0].id).toBe("tax-m100-1");
+      const md = await handleProjectionItemsExport(ctx, { format: "markdown" });
+      expect(TEXT(md)).toContain("Cuota M100");
+      expect(TEXT(md)).toContain("| Fecha | Concepto |");
+    });
+  });
+
+  // ─── config ───────────────────────────────────────────────────────────────
+
+  describe("projection_config_update", () => {
+    it("applies a partial patch keeping the rest and persists it", async () => {
+      const res = await handleProjectionConfigUpdate(ctx, {
+        patch: {
+          historyMonths: 3,
+          rangeMode: "max",
+          debtLinks: [{ liabilityId: "5", billId: "9" }],
+          excludedCategories: ["Impuestos"],
+        },
+      });
+      expect(res.isError, TEXT(res)).toBeFalsy();
+      const cfg = await readConfig(engine);
+      expect(cfg.historyMonths).toBe(3);
+      expect(cfg.rangeMode).toBe("max");
+      expect(cfg.debtLinks).toEqual([{ liabilityId: "5", billId: "9" }]);
+      expect(cfg.excludedCategories).toEqual(["Impuestos"]);
+      expect(cfg.horizonMonths).toBe(12);
+      expect(cfg.subscriptionOnlyCategories).toEqual(defaultConfig().subscriptionOnlyCategories);
+      expect(JSON.parse(TEXT(res).split("\n\n")[1]!)).toEqual(cfg);
+    });
+
+    it("rejects invalid values listing the field, and unknown keys at schema level", async () => {
+      const res = await handleProjectionConfigUpdate(ctx, { patch: { historyMonths: 99 } as never });
+      expect(res.isError).toBe(true);
+      expect(TEXT(res)).toContain("historyMonths");
+      expect((await readConfig(engine)).historyMonths).toBe(6);
+      expect(ProjectionConfigUpdateSchema.safeParse({ patch: { bogus: 1 } }).success).toBe(false);
+    });
+  });
+
+  // ─── projection_get ───────────────────────────────────────────────────────
+
+  describe("projection_get", () => {
+    async function seedForGet(): Promise<{ payMonth: string; ovMonth: string }> {
+      let r = await rev();
+      const payDate = addDays(today, 40);
+      const ovMonth = addDays(today, 70).slice(0, 7);
+      await handleProjectionItemsUpsert(ctx, {
+        item: payment({ id: "marker-pay", date: payDate, amount: 777.77, description: "Pago marcador" }) as Item,
+        expected_rev: r,
+      });
+      r += 1;
+      await handleProjectionItemsUpsert(ctx, {
+        item: {
+          id: "marker-ov",
+          kind: "categoryOverride",
+          status: "fixed",
+          category: "Categoria marcador",
+          from: ovMonth,
+          amount: 555.55,
+          currency: "EUR",
+        } as Item,
+        expected_rev: r,
+      });
+      return { payMonth: payDate.slice(0, 7), ovMonth };
+    }
+
+    it("markdown: header, summary table, sections, and a payment and an override in their month", async () => {
+      const { payMonth, ovMonth } = await seedForGet();
+      const res = await handleProjectionGet(ctx, { months: 6, detail: "full", format: "markdown" });
+      const md = TEXT(res);
+      expect(res.isError, md).toBeFalsy();
+      expect(md).toContain("# Proyección de flujo de dinero");
+      expect(md).not.toContain("ESCENARIO");
+      expect(md).toContain(`Hoy: ${today}`);
+      expect(md).toContain("Historia usada:");
+      expect(md).toContain("Tipos de cambio:");
+      expect(md).toContain("Modo de rango:");
+      expect(md).toContain("Saldo de partida:");
+      for (const label of ["Ingresos", "Gasto variable", "Suscripciones", "Pagos previstos", "Salidas", "Neto", "Saldo al cierre"]) {
+        expect(md).toContain(`| ${label} |`);
+      }
+      expect(md).toContain("## Deudas");
+      expect(md).toContain("## Necesidades por cuenta origen");
+      expect(md).toContain("## Avisos");
+      expect(md).toMatch(/Pago marcador/);
+      expect(md).toContain("777.77");
+      expect(md).toContain("*555.55"); // manual override marker
+      expect(md).toContain("Categoria marcador");
+
+      // The payment must sit in the column of its month.
+      const headerLine = md.split("\n").find((l) => l.startsWith("| Concepto |") && l.includes(payMonth))!;
+      const cols = headerLine.split("|").map((c) => c.trim());
+      const idxPay = cols.indexOf(payMonth);
+      const idxOv = cols.indexOf(ovMonth);
+      const payRow = md.split("\n").find((l) => l.startsWith("| Pago marcador"))!;
+      expect(payRow.split("|").map((c) => c.trim())[idxPay]).toBe("777.77");
+      const ovRow = md.split("\n").find((l) => l.startsWith("| Categoria marcador"))!;
+      expect(ovRow.split("|").map((c) => c.trim())[idxOv]).toBe("*555.55");
+    });
+
+    it("summary detail has no per-row tables", async () => {
+      await seedForGet();
+      const md = TEXT(await handleProjectionGet(ctx, { months: 3, detail: "summary", format: "markdown" }));
+      expect(md).not.toContain("## Detalle");
+      expect(md).not.toContain("Pago marcador");
+    });
+
+    it("splits the table in blocks of 12 months", async () => {
+      const md = TEXT(await handleProjectionGet(ctx, { months: 24, detail: "summary", format: "markdown" }));
+      const headers = md.split("\n").filter((l) => l.startsWith("| Concepto |"));
+      expect(headers).toHaveLength(3); // 25 columns -> 12 + 12 + 1
+      expect(headers[0]!.split("|").length - 3).toBe(12);
+    });
+
+    it("json: returns the ProjectionResult with the items visible", async () => {
+      const { payMonth, ovMonth } = await seedForGet();
+      const res = await handleProjectionGet(ctx, { months: 6, detail: "summary", format: "json" });
+      const result = JSON.parse(TEXT(res));
+      expect(result.months).toHaveLength(7);
+      expect(result.meta.today).toBe(today);
+      expect(result.meta.scenario).toBe(false);
+      expect(result.payments.total[result.months.indexOf(payMonth)]).toBeCloseTo(777.77, 2);
+      const ov = result.variable.rows.find((r: { label: string }) => r.label === "Categoria marcador");
+      expect(ov.values[result.months.indexOf(ovMonth)]).toBeCloseTo(555.55, 2);
+      expect(ov.cells[result.months.indexOf(ovMonth)].manual).toBe(true);
+    });
+
+    it("scenario_items change the result but persist nothing", async () => {
+      await seedForGet();
+      const before = await rev();
+      const docBefore = JSON.stringify(await readItems(engine));
+      const scenarioDate = addDays(today, 40);
+      const res = await handleProjectionGet(ctx, {
+        months: 6,
+        format: "markdown",
+        scenario_items: [
+          {
+            id: "what-if",
+            kind: "payment",
+            status: "estimated",
+            date: scenarioDate,
+            amount: 1234.56,
+            currency: "EUR",
+            description: "Compra hipotética",
+          },
+        ],
+        detail: "full",
+      });
+      const md = TEXT(res);
+      expect(md).toContain("ESCENARIO, no guardado");
+      expect(md).toContain("1234.56");
+      expect(await rev()).toBe(before);
+      expect(JSON.stringify(await readItems(engine))).toBe(docBefore);
+      const plain = TEXT(await handleProjectionGet(ctx, { months: 6, detail: "full", format: "markdown" }));
+      expect(plain).not.toContain("1234.56");
+    });
+
+    it("scenario_items in a foreign currency get their exchange rate (extraItems)", async () => {
+      const month = addDays(today, 40).slice(0, 7);
+      const res = await handleProjectionGet(ctx, {
+        months: 3,
+        format: "json",
+        detail: "summary",
+        scenario_items: [
+          {
+            id: "usd-what-if",
+            kind: "payment",
+            status: "fixed",
+            date: addDays(today, 40),
+            amount: 100,
+            currency: "USD",
+            description: "USD hipotético",
+          },
+        ],
+      });
+      const result = JSON.parse(TEXT(res));
+      expect(result.warnings.some((w: { code: string; currency?: string }) => w.code === "missingRate" && w.currency === "USD")).toBe(false);
+      expect(result.payments.total[result.months.indexOf(month)]).toBeGreaterThan(0);
+      expect(result.meta.ratesUsed.USD).toBeDefined();
+    });
+
+    it("range_mode changes ranged payments", async () => {
+      const r = await rev();
+      await handleProjectionItemsUpsert(ctx, {
+        item: payment({ id: "ranged", amount: 100, range: { min: 80, max: 200 }, status: "estimated" }) as Item,
+        expected_rev: r,
+      });
+      const month = addDays(today, 10).slice(0, 7);
+      const get = async (range_mode: "min" | "mid" | "max") => {
+        const res = await handleProjectionGet(ctx, { months: 3, format: "json", detail: "summary", range_mode });
+        const result = JSON.parse(TEXT(res));
+        return result.payments.total[result.months.indexOf(month)] as number;
+      };
+      expect(await get("min")).toBeCloseTo(80, 2);
+      expect(await get("max")).toBeCloseTo(200, 2);
+    });
+
+    it("scenario_items with repeated ids is rejected", async () => {
+      const dup = { id: "dup", kind: "payment" as const, status: "fixed" as const, date: addDays(today, 40), amount: 10, currency: "EUR", description: "x" };
+      const res = await handleProjectionGet(ctx, { detail: "summary", format: "markdown", scenario_items: [dup, { ...dup, amount: 20 }] });
+      expect(res.isError).toBe(true);
+      expect(TEXT(res)).toContain("dup");
+      expect(TEXT(res)).toContain("repetidos");
+    });
+
+    it("scenario_remove_ids removes stored items only in that query, flags scenario and warns about unknown ids", async () => {
+      const { payMonth } = await seedForGet();
+      const before = await rev();
+      const base = JSON.parse(TEXT(await handleProjectionGet(ctx, { months: 6, format: "json", detail: "summary" })));
+      const idx = base.months.indexOf(payMonth);
+      expect(base.payments.total[idx]).toBeGreaterThanOrEqual(777.77);
+
+      const res = await handleProjectionGet(ctx, {
+        months: 6,
+        format: "json",
+        detail: "summary",
+        scenario_remove_ids: ["marker-pay"],
+      });
+      const out = JSON.parse(TEXT(res));
+      expect(out.meta.scenario).toBe(true);
+      expect(out.payments.total[idx]).toBeCloseTo(base.payments.total[idx] - 777.77, 2);
+
+      const md = TEXT(
+        await handleProjectionGet(ctx, { months: 6, format: "markdown", detail: "summary", scenario_remove_ids: ["marker-pay", "no-such-id"] })
+      );
+      expect(md).toContain("ESCENARIO, no guardado");
+      expect(md).toContain("marker-pay");
+      expect(md).toMatch(/Aviso: scenario_remove_ids.*no-such-id/);
+
+      // Nothing persisted.
+      expect(await rev()).toBe(before);
+      expect((await readItems(engine)).items.some((i) => i.id === "marker-pay")).toBe(true);
+    });
+
+    it("fetchWithTimeout adds a timeout signal that aborts, and respects an existing signal", async () => {
+      let seen: AbortSignal | undefined;
+      const base = ((_u: string, init?: { signal?: AbortSignal }) => {
+        seen = init?.signal;
+        return new Promise((_res, rej) => seen!.addEventListener("abort", () => rej(new Error("aborted"))));
+      }) as unknown as typeof fetch;
+      await expect(fetchWithTimeout(20, base)("http://x")).rejects.toThrow("aborted");
+      expect(seen).toBeInstanceOf(AbortSignal);
+      const own = new AbortController();
+      void fetchWithTimeout(20, base)("http://x", { signal: own.signal } as never).catch(() => undefined);
+      expect(seen).toBe(own.signal);
+      own.abort();
+    });
+
+    it("returns isError when Firefly is unreachable", async () => {
+      const res = await handleProjectionGet(
+        { baseUrl: "http://localhost:19999", token: "x" },
+        { detail: "summary", format: "markdown" }
+      );
+      expect(res.isError).toBe(true);
+    });
+  });
+});

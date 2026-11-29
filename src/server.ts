@@ -205,11 +205,27 @@ import {
   attachmentsUpdateAnnotations, attachmentsDeleteAnnotations, attachmentsUploadAnnotations, attachmentsDownloadAnnotations,
 } from "./tools/attachments.js";
 
+import {
+  ProjectionGetSchema, ProjectionItemsListSchema, ProjectionItemsUpsertSchema,
+  ProjectionItemsReplaceSeriesSchema, ProjectionItemsMarkPaidSchema, ProjectionItemsDeleteSchema,
+  ProjectionItemsExportSchema, ProjectionConfigUpdateSchema,
+  handleProjectionGet, handleProjectionItemsList, handleProjectionItemsUpsert,
+  handleProjectionItemsReplaceSeries, handleProjectionItemsMarkPaid, handleProjectionItemsDelete,
+  handleProjectionItemsExport, handleProjectionConfigUpdate, fetchWithTimeout,
+  projectionGetAnnotations, projectionItemsListAnnotations, projectionItemsUpsertAnnotations,
+  projectionItemsReplaceSeriesAnnotations, projectionItemsMarkPaidAnnotations,
+  projectionItemsDeleteAnnotations, projectionItemsExportAnnotations, projectionConfigUpdateAnnotations,
+} from "./tools/projection.js";
+
 export function createMcpServer(config: AppConfig): McpServer {
   const client = new FireflyClient(config.FIREFLY_BASE_URL, config.FIREFLY_API_TOKEN, {
     timeout: config.FIREFLY_API_TIMEOUT,
     maxPageFetch: config.MAX_PAGE_FETCH,
   });
+
+  // The engine's fetch gets the same timeout as the main client (a signal already present wins).
+  const projectionFetch = fetchWithTimeout(config.FIREFLY_API_TIMEOUT);
+  const projectionCtx = { baseUrl: config.FIREFLY_BASE_URL, token: config.FIREFLY_API_TOKEN, fetch: projectionFetch };
 
   const server = new McpServer({
     name: "firefly-iii-mcp",
@@ -495,6 +511,17 @@ export function createMcpServer(config: AppConfig): McpServer {
   registerTool("attachments_delete", "Delete an attachment by ID.", AttachmentsDeleteSchema.shape, attachmentsDeleteAnnotations, withToolLogging("attachments_delete", async (p) => handleAttachmentsDelete(client, p)));
   registerTool("attachments_upload", "Upload file content (base64-encoded) to an existing attachment.", AttachmentsUploadSchema.shape, attachmentsUploadAnnotations, withToolLogging("attachments_upload", async (p) => handleAttachmentsUpload(client, p)));
   registerTool("attachments_download", "Download attachment file content, returned as base64-encoded string.", AttachmentsDownloadSchema.shape, attachmentsDownloadAnnotations, withToolLogging("attachments_download", async (p) => handleAttachmentsDownload(client, p)));
+
+  // ─── Projection (cash flow) ───────────────────────────────────────────────────
+
+  registerTool("projection_get", "Compute the monthly cash-flow projection (income, variable spending, subscriptions, planned payments, balance, debts, warnings) from Firefly history plus stored projection items. Pass scenario_items (add/replace items, unique ids) and/or scenario_remove_ids (leave stored items out) for a what-if: it is computed but NOTHING is saved. format=markdown (default) or json; detail=full adds per-category/subscription/series tables.", ProjectionGetSchema.shape, projectionGetAnnotations, withToolLogging("projection_get", async (p) => handleProjectionGet(projectionCtx, p)));
+  registerTool("projection_items_list", "List stored projection items (payments, income, category overrides, bill adjustments) with filters. Returns the current rev: every write tool requires it as expected_rev.", ProjectionItemsListSchema.shape, projectionItemsListAnnotations, withToolLogging("projection_items_list", async (p) => handleProjectionItemsList(projectionCtx, p)));
+  registerTool("projection_items_upsert", "Create or replace one projection item (matched by id). Requires expected_rev from projection_items_list; fails with a conflict if the list changed meanwhile.", ProjectionItemsUpsertSchema.shape, projectionItemsUpsertAnnotations, withToolLogging("projection_items_upsert", async (p) => handleProjectionItemsUpsert(projectionCtx, p)));
+  registerTool("projection_items_replace_series", "Replace a whole payment series (all payments with that series.id) by a new list. Requires expected_rev from projection_items_list.", ProjectionItemsReplaceSeriesSchema.shape, projectionItemsReplaceSeriesAnnotations, withToolLogging("projection_items_replace_series", async (p) => handleProjectionItemsReplaceSeries(projectionCtx, p)));
+  registerTool("projection_items_mark_paid", "Mark a payment/income item as paid, linking the Firefly transaction journal ids that paid it (each must exist; they are added to the ones already linked). paid_amount is what these journals paid and is ADDED to what was already paid: if the total reaches the amount it becomes paid, otherwise partial. Requires expected_rev from projection_items_list.", ProjectionItemsMarkPaidSchema.shape, projectionItemsMarkPaidAnnotations, withToolLogging("projection_items_mark_paid", async (p) => handleProjectionItemsMarkPaid(projectionCtx, p)));
+  registerTool("projection_items_delete", "Delete a projection item by id, or a whole payment series by series_id (exactly one). Requires expected_rev from projection_items_list.", ProjectionItemsDeleteSchema.shape, projectionItemsDeleteAnnotations, withToolLogging("projection_items_delete", async (p) => handleProjectionItemsDelete(projectionCtx, p)));
+  registerTool("projection_items_export", "Export all stored projection items as json or markdown.", ProjectionItemsExportSchema.shape, projectionItemsExportAnnotations, withToolLogging("projection_items_export", async (p) => handleProjectionItemsExport(projectionCtx, p)));
+  registerTool("projection_config_update", "Update the projection configuration with a partial patch (horizonMonths, historyMonths, excludedCategories, subscriptionOnlyCategories, excludedAccountIds, debtLinks, fxOverrides, rangeMode). No expected_rev needed. Returns the resulting config.", ProjectionConfigUpdateSchema.shape, projectionConfigUpdateAnnotations, withToolLogging("projection_config_update", async (p) => handleProjectionConfigUpdate(projectionCtx, p)));
 
   logger.info(buildProfileSummary(profileEnv, accessMap, registeredCount));
 
