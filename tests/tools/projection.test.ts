@@ -537,6 +537,37 @@ describe("projection tools", () => {
       expect(JSON.parse(TEXT(res).split("\n\n")[1]!)).toEqual(cfg);
     });
 
+    it("stores accounts (replacing the previous value) and restores it", async () => {
+      const prev = await readConfig(engine);
+      const accounts = {
+        incomeAccountId: "1",
+        operatingAccountIds: ["1", "2"],
+        defaultAccountId: "1",
+        cards: [
+          {
+            accountId: "3",
+            cutDay: 20,
+            payDay: 5,
+            fromAccountId: "1",
+            rule: "fixed" as const,
+            fixedAmount: 100,
+            paymentOverrides: [{ month: "2099-01", amount: 50 }],
+          },
+        ],
+      };
+      const res = await handleProjectionConfigUpdate(ctx, { patch: { accounts } });
+      expect(res.isError, TEXT(res)).toBeFalsy();
+      expect((await readConfig(engine)).accounts).toEqual(accounts);
+      const res2 = await handleProjectionConfigUpdate(ctx, { patch: { accounts: { operatingAccountIds: ["2"], cards: [] } } });
+      expect(res2.isError, TEXT(res2)).toBeFalsy();
+      const cfg = await readConfig(engine);
+      expect(cfg.accounts.operatingAccountIds).toEqual(["2"]);
+      expect(cfg.accounts.cards).toEqual([]);
+      expect(cfg.accounts.incomeAccountId).toBeUndefined();
+      await writeConfig(engine, prev);
+      expect((await readConfig(engine)).accounts).toEqual(prev.accounts);
+    });
+
     it("rejects invalid values listing the field, and unknown keys at schema level", async () => {
       const res = await handleProjectionConfigUpdate(ctx, { patch: { historyMonths: 99 } as never });
       expect(res.isError).toBe(true);
@@ -619,6 +650,20 @@ describe("projection tools", () => {
       expect(full).toContain(`Real ${m}`);
       expect(full).toContain(`Pendiente ${m}`);
       expect(full).toContain("`!` real por encima del plan");
+    });
+
+    it("renders the balance-by-account section in summary and full", async () => {
+      await seedForGet();
+      for (const detail of ["summary", "full"] as const) {
+        const md = TEXT(await handleProjectionGet(ctx, { months: 3, detail, format: "markdown" }));
+        expect(md).toContain("## Saldo por cuenta (fin de mes)");
+        expect(md).toContain("| Cuenta | Hoy |");
+        expect(md).toContain("**Total**");
+        expect(md).toMatch(/Control: suma por cuenta = saldo de cierre|⚠ Descuadre por cuenta/);
+        expect(md).toContain("### Transferencias proyectadas");
+        expect(md.indexOf("## Resumen mensual")).toBeLessThan(md.indexOf("## Saldo por cuenta"));
+        expect(md.indexOf("## Saldo por cuenta")).toBeLessThan(md.indexOf("## Deudas"));
+      }
     });
 
     it("summary detail has no per-row tables", async () => {
