@@ -599,6 +599,24 @@ describe("projection tools", () => {
       }
     });
 
+    it("null in accounts removes the key (incl. surplusAccountId and deprecated keys)", async () => {
+      const prev = await readConfig(engine);
+      try {
+        const r1 = await handleProjectionConfigUpdate(ctx, {
+          patch: { accounts: { incomeAccountId: "1", fundAccountId: "2", surplusAccountId: "2", cards: [], operatingAccountIds: ["1"] } as never },
+        });
+        expect(r1.isError, TEXT(r1)).toBeFalsy();
+        const r2 = await handleProjectionConfigUpdate(ctx, { patch: { accounts: { surplusAccountId: null, operatingAccountIds: null } as never } });
+        expect(r2.isError, TEXT(r2)).toBeFalsy();
+        const acc = (await readConfig(engine)).accounts as Record<string, unknown>;
+        expect("surplusAccountId" in acc).toBe(false);
+        expect("operatingAccountIds" in acc).toBe(false);
+        expect(acc.fundAccountId).toBe("2");
+      } finally {
+        await writeConfig(engine, prev);
+      }
+    });
+
     it("still accepts deprecated account keys so old patches do not fail", () => {
       const old = { accounts: { operatingAccountIds: ["1"], incomeBuffer: 100, surplusAccountId: "2" } };
       expect(ProjectionConfigPatchSchema.parse(old)).toEqual(old);
