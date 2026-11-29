@@ -102,7 +102,7 @@ export const ProjectionGetSchema = z.object({
 });
 
 export const ProjectionItemsListSchema = z.object({
-  kind: z.enum(["payment", "income", "categoryOverride", "billAdjustment"]).optional(),
+  kind: z.enum(["payment", "income", "categoryOverride", "billAdjustment", "cardInstallments"]).optional(),
   status: z.enum(["estimated", "fixed", "partial", "paid"]).optional(),
   from: z.string().regex(DATE_RE, "Use YYYY-MM-DD").optional().describe("Items on or after this date (overrides: by month)"),
   to: z.string().regex(DATE_RE, "Use YYYY-MM-DD").optional().describe("Items on or before this date (overrides: by month)"),
@@ -113,7 +113,7 @@ export const ProjectionItemsListSchema = z.object({
 
 export const ProjectionItemsUpsertSchema = z.object({
   item: ItemSchema.describe(
-    "Item to create or replace (matched by id). kind: payment | income | categoryOverride | billAdjustment. categoryOverride replaces the automatic average of a category from `from` to `to` (YYYY-MM, inclusive); WITHOUT `to` it applies ONLY to the `from` month (for \"from then on\" use a far month such as 2030-12). billAdjustment, categoryOverride and repeating income accept `schedule`: amounts by month range inside one item ({from, to?, amount, range? only billAdjustment}); uncovered months use `amount`. categoryOverride and billAdjustment accept optional `accountId` (asset account the flow is paid from, for the balance by account). repeating income accepts `repeat.day: \"lastBusinessDay\"` (each occurrence falls on the last business day of its month: Mon-Fri, minus the config `holidays`). billAdjustment amounts may be 0 (no charge); `extendsBill: true` + `until` projects the bill's cadence inside the adjustment window even after the bill's end_date"
+    "Item to create or replace (matched by id). kind: payment | income | categoryOverride | billAdjustment | cardInstallments. cardInstallments = ONE item per deferred card purchase (cuotas): {cardAccountId, description, firstMonth (YYYY-MM, payment month of the FIRST PENDING installment), count (pending installments), amount (principal per installment, card currency), fee? (one-off fee; if omitted it is computed from the card's accounts.cards[].installmentFees by count and operation), feeAlreadyCharged? (true for purchases already in progress: the fee was charged before), operation? purchase|cash}. It is not counted in the monthly totals of items_list. categoryOverride replaces the automatic average of a category from `from` to `to` (YYYY-MM, inclusive); WITHOUT `to` it applies ONLY to the `from` month (for \"from then on\" use a far month such as 2030-12). billAdjustment, categoryOverride and repeating income accept `schedule`: amounts by month range inside one item ({from, to?, amount, range? only billAdjustment}); uncovered months use `amount`. categoryOverride and billAdjustment accept optional `accountId` (asset account the flow is paid from, for the balance by account). repeating income accepts `repeat.day: \"lastBusinessDay\"` (each occurrence falls on the last business day of its month: Mon-Fri, minus the config `holidays`). billAdjustment amounts may be 0 (no charge); `extendsBill: true` + `until` projects the bill's cadence inside the adjustment window even after the bill's end_date"
   ),
   expected_rev: ExpectedRev,
 });
@@ -167,7 +167,7 @@ export const ProjectionConfigPatchSchema = CashflowConfigSchema.omit({ version: 
 
 export const ProjectionConfigUpdateSchema = z.object({
   patch: ProjectionConfigPatchSchema.describe(
-    "Subset of the configuration: horizonMonths, historyMonths, excludedCategories, subscriptionOnlyCategories, excludedAccountIds, holidays [YYYY-MM-DD non-business days for repeat.day lastBusinessDay], debtLinks [{liabilityId, billId}], fxOverrides {CODE: factor to primary currency}, rangeMode, accounts {incomeAccountId, fundAccountId, cards:[{accountId, cutDay, payDay, fromAccountId, rule statement|fixed, fixedAmount, paymentOverrides:[{month, amount}]}], defaultAccountId, nonSpendingAccountIds [asset ids the inference never picks], categoryAccounts {category: accountId}, billAccounts {billId: accountId}}. Money between own accounts follows one automatic policy: on each salary day every account with payments receives what it needs until the next salary (from the income account, then the fund), the income account keeps its own payments, the rest goes to the fund; removed options are ignored. Top-level arrays/objects replace the stored value; accounts is merged by key: send only the keys you change; each key replaces its stored value; null removes the key"
+    "Subset of the configuration: horizonMonths, historyMonths, excludedCategories, subscriptionOnlyCategories, excludedAccountIds, holidays [YYYY-MM-DD non-business days for repeat.day lastBusinessDay], debtLinks [{liabilityId, billId}], fxOverrides {CODE: factor to primary currency}, rangeMode, accounts {incomeAccountId, fundAccountId, cards:[{accountId, cutDay, payDay, fromAccountId, rule statement|fixed, fixedAmount, paymentOverrides:[{month, amount}], installmentFees?:{purchase?:[{count, pct, minFee?}], cash?:[...]} (fee schedule for installment purchases/cash advances, used by cardInstallments items without explicit fee)}], defaultAccountId, nonSpendingAccountIds [asset ids the inference never picks], categoryAccounts {category: accountId}, billAccounts {billId: accountId}}. Money between own accounts follows one automatic policy: on each salary day every account with payments receives what it needs until the next salary (from the income account, then the fund), the income account keeps its own payments, the rest goes to the fund; removed options are ignored. Top-level arrays/objects replace the stored value; accounts is merged by key: send only the keys you change; each key replaces its stored value; null removes the key"
   ),
 });
 
@@ -228,6 +228,7 @@ function json(value: unknown): string {
 }
 
 function itemMonth(item: Item): string {
+  if (item.kind === "cardInstallments") return item.firstMonth;
   return item.kind === "payment" || item.kind === "income" ? item.date.slice(0, 7) : item.from.slice(0, 7);
 }
 
@@ -243,6 +244,8 @@ function itemDateLabel(item: Item): string {
       return item.to && item.to !== item.from ? `${item.from}..${item.to}` : item.from;
     case "billAdjustment":
       return item.until ? `${item.from}..${item.until}` : `desde ${item.from}`;
+    case "cardInstallments":
+      return `desde ${item.firstMonth} ×${item.count}`;
   }
 }
 
@@ -255,15 +258,18 @@ function itemLabel(item: Item): string {
       return `${item.category}${item.description ? ` · ${item.description}` : ""}`;
     case "billAdjustment":
       return `suscripción ${item.billId}${item.description ? ` · ${item.description}` : ""}${item.extendsBill ? " (extiende la suscripción)" : ""}`;
+    case "cardInstallments":
+      return `tarjeta ${item.cardAccountId} · ${item.description}`;
   }
 }
 
 function itemCurrency(item: Item): string {
+  if (item.kind === "cardInstallments") return "(tarjeta)";
   return item.kind === "billAdjustment" ? (item.currency ?? "(suscripción)") : item.currency;
 }
 
 function scheduleLabel(item: Item): string {
-  if (item.kind === "payment" || !item.schedule?.length) return "";
+  if (item.kind === "payment" || item.kind === "cardInstallments" || !item.schedule?.length) return "";
   const parts = [...item.schedule]
     .sort((a, b) => a.from.localeCompare(b.from))
     .map((e) => {
@@ -271,6 +277,12 @@ function scheduleLabel(item: Item): string {
       return `${e.to ? `${e.from}..${e.to}` : `desde ${e.from}`} ${e.amount.toFixed(2)}${rng}`;
     });
   return ` · tramos: ${parts.join("; ")}`;
+}
+
+function installmentFeeLabel(item: Item): string {
+  if (item.kind !== "cardInstallments") return "";
+  const fee = item.fee !== undefined ? ` + comisión ${item.fee.toFixed(2)}` : "";
+  return `${fee}${item.feeAlreadyCharged ? " (comisión ya cobrada)" : ""}`;
 }
 
 function itemSeries(item: Item): string {
@@ -617,6 +629,14 @@ function matchesDateFilter(item: Item, from?: string, to?: string): boolean {
     if (to && item.date > to) return false;
     return true;
   }
+  if (item.kind === "cardInstallments") {
+    const [y, m] = item.firstMonth.split("-").map(Number);
+    const d = new Date(Date.UTC(y!, m! - 1 + item.count - 1, 1));
+    const last = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+    if (from && last < from.slice(0, 7)) return false;
+    if (to && item.firstMonth > to.slice(0, 7)) return false;
+    return true;
+  }
   const date = item.kind === "billAdjustment" ? item.from : item.date;
   if (from && date < from) return false;
   if (to && date > to) return false;
@@ -649,7 +669,7 @@ export async function handleProjectionItemsList(
                 ? `${i.amount.toFixed(2)} (pagado ${i.paidAmount})`
                 : i.amount.toFixed(2);
               const rng = (i.kind === "payment" || i.kind === "billAdjustment") && i.range ? ` [${i.range.min}–${i.range.max}]` : "";
-              return `| ${i.id} | ${i.kind} | ${itemDateLabel(i)} | ${amount}${rng} ${itemCurrency(i)}${scheduleLabel(i)} | ${i.status} | ${itemSeries(i)} | ${esc(itemLabel(i))} |`;
+              return `| ${i.id} | ${i.kind} | ${itemDateLabel(i)} | ${amount}${rng}${installmentFeeLabel(i)} ${itemCurrency(i)}${scheduleLabel(i)} | ${i.status} | ${itemSeries(i)} | ${esc(itemLabel(i))} |`;
             })
             .join("\n")
       );
