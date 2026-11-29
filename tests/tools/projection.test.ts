@@ -25,6 +25,7 @@ import {
   ProjectionItemsUpsertSchema,
   ProjectionItemsMarkPaidSchema,
   ProjectionConfigUpdateSchema,
+  ProjectionConfigPatchSchema,
 } from "../../src/tools/projection.js";
 import type { ProjectionContext } from "../../src/tools/projection.js";
 import { createTestAccount, createTestTransaction, cleanup } from "../helpers.js";
@@ -537,7 +538,7 @@ describe("projection tools", () => {
       expect(JSON.parse(TEXT(res).split("\n\n")[1]!)).toEqual(cfg);
     });
 
-    it("stores accounts (replacing the previous value) and restores it", async () => {
+    it("stores accounts (each key replaces its value) and restores it", async () => {
       const prev = await readConfig(engine);
       const accounts = {
         incomeAccountId: "1",
@@ -557,15 +558,45 @@ describe("projection tools", () => {
       };
       const res = await handleProjectionConfigUpdate(ctx, { patch: { accounts } });
       expect(res.isError, TEXT(res)).toBeFalsy();
-      expect((await readConfig(engine)).accounts).toEqual(accounts);
+      expect((await readConfig(engine)).accounts).toEqual({
+        ...accounts,
+        nonSpendingAccountIds: [],
+        categoryAccounts: {},
+        billAccounts: {},
+      });
       const res2 = await handleProjectionConfigUpdate(ctx, { patch: { accounts: { operatingAccountIds: ["2"], cards: [] } } });
       expect(res2.isError, TEXT(res2)).toBeFalsy();
       const cfg = await readConfig(engine);
       expect(cfg.accounts.operatingAccountIds).toEqual(["2"]);
       expect(cfg.accounts.cards).toEqual([]);
-      expect(cfg.accounts.incomeAccountId).toBeUndefined();
+      expect(cfg.accounts.incomeAccountId).toBe("1"); // keys not in the patch are kept
       await writeConfig(engine, prev);
       expect((await readConfig(engine)).accounts).toEqual(prev.accounts);
+    });
+
+    it("merges accounts by key, preserving stored keys not in the patch", async () => {
+      const prev = await readConfig(engine);
+      const accounts = {
+        incomeAccountId: "1",
+        operatingAccountIds: ["1", "2"],
+        defaultAccountId: "1",
+        cards: [],
+        nonSpendingAccountIds: ["4"],
+        categoryAccounts: { Comida: "2" },
+        billAccounts: { "9": "1" },
+      };
+      expect(ProjectionConfigPatchSchema.parse({ accounts: { operatingAccountIds: ["2"] } })).toEqual({
+        accounts: { operatingAccountIds: ["2"] },
+      });
+      try {
+        const r1 = await handleProjectionConfigUpdate(ctx, { patch: { accounts } });
+        expect(r1.isError, TEXT(r1)).toBeFalsy();
+        const r2 = await handleProjectionConfigUpdate(ctx, { patch: { accounts: { operatingAccountIds: ["2"] } } });
+        expect(r2.isError, TEXT(r2)).toBeFalsy();
+        expect((await readConfig(engine)).accounts).toEqual({ ...accounts, operatingAccountIds: ["2"] });
+      } finally {
+        await writeConfig(engine, prev);
+      }
     });
 
     it("rejects invalid values listing the field, and unknown keys at schema level", async () => {
@@ -659,6 +690,7 @@ describe("projection tools", () => {
         expect(md).toContain("## Saldo por cuenta (fin de mes)");
         expect(md).toContain("| Cuenta | Hoy |");
         expect(md).toContain("**Total**");
+        expect(md).toContain("### Asignación de cuentas");
         expect(md).toMatch(/Control: suma por cuenta = saldo de cierre|⚠ Descuadre por cuenta/);
         expect(md).toContain("### Transferencias proyectadas");
         expect(md.indexOf("## Resumen mensual")).toBeLessThan(md.indexOf("## Saldo por cuenta"));
