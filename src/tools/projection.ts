@@ -3,6 +3,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import {
   ItemSchema,
   CashflowConfigSchema,
+  AccountsConfigSchema,
   RangeModeSchema,
   FireflyApiError,
   InvalidDocumentError,
@@ -112,7 +113,7 @@ export const ProjectionItemsListSchema = z.object({
 
 export const ProjectionItemsUpsertSchema = z.object({
   item: ItemSchema.describe(
-    "Item to create or replace (matched by id). kind: payment | income | categoryOverride | billAdjustment. categoryOverride replaces the automatic average of a category from `from` to `to` (YYYY-MM, inclusive); WITHOUT `to` it applies ONLY to the `from` month (for \"from then on\" use a far month such as 2030-12). billAdjustment, categoryOverride and repeating income accept `schedule`: amounts by month range inside one item ({from, to?, amount, range? only billAdjustment}); uncovered months use `amount`. billAdjustment amounts may be 0 (no charge); `extendsBill: true` + `until` projects the bill's cadence inside the adjustment window even after the bill's end_date"
+    "Item to create or replace (matched by id). kind: payment | income | categoryOverride | billAdjustment. categoryOverride replaces the automatic average of a category from `from` to `to` (YYYY-MM, inclusive); WITHOUT `to` it applies ONLY to the `from` month (for \"from then on\" use a far month such as 2030-12). billAdjustment, categoryOverride and repeating income accept `schedule`: amounts by month range inside one item ({from, to?, amount, range? only billAdjustment}); uncovered months use `amount`. categoryOverride and billAdjustment accept optional `accountId` (asset account the flow is paid from, for the balance by account). billAdjustment amounts may be 0 (no charge); `extendsBill: true` + `until` projects the bill's cadence inside the adjustment window even after the bill's end_date"
   ),
   expected_rev: ExpectedRev,
 });
@@ -149,11 +150,15 @@ export const ProjectionItemsExportSchema = z.object({
   format: z.enum(["json", "markdown"]).describe("Export format"),
 });
 
-export const ProjectionConfigPatchSchema = CashflowConfigSchema.omit({ version: true }).partial().strict();
+// `accounts` in the patch is partial too (no required keys, no injected defaults) and is merged by key.
+export const ProjectionConfigPatchSchema = CashflowConfigSchema.omit({ version: true })
+  .extend({ accounts: AccountsConfigSchema.partial() })
+  .partial()
+  .strict();
 
 export const ProjectionConfigUpdateSchema = z.object({
   patch: ProjectionConfigPatchSchema.describe(
-    "Subset of the configuration: horizonMonths, historyMonths, excludedCategories, subscriptionOnlyCategories, excludedAccountIds, debtLinks [{liabilityId, billId}], fxOverrides {CODE: factor to primary currency}, rangeMode, accounts {incomeAccountId, operatingAccountIds, defaultAccountId, cards:[{accountId, cutDay, payDay, fromAccountId, rule statement|fixed, fixedAmount, paymentOverrides:[{month, amount}]}]} (balance by account, credit cards and automatic top-ups). Arrays/objects replace the stored value"
+    "Subset of the configuration: horizonMonths, historyMonths, excludedCategories, subscriptionOnlyCategories, excludedAccountIds, debtLinks [{liabilityId, billId}], fxOverrides {CODE: factor to primary currency}, rangeMode, accounts {incomeAccountId, operatingAccountIds, defaultAccountId, cards:[{accountId, cutDay, payDay, fromAccountId, rule statement|fixed, fixedAmount, paymentOverrides:[{month, amount}]}], nonSpendingAccountIds [asset ids the inference never picks], categoryAccounts {category: accountId}, billAccounts {billId: accountId}} (balance by account, credit cards and automatic top-ups). Top-level arrays/objects replace the stored value; accounts is merged by key: send only the keys you change; each key replaces its stored value"
   ),
 });
 
@@ -386,6 +391,18 @@ function accountBalancesSection(result: ProjectionResult, months: string[], dp: 
     );
     if (ab.transfers.length > shown.length)
       out.push(`(${ab.transfers.length - shown.length} transferencias más no mostradas; ver format=json)`);
+  }
+  out.push("### Asignación de cuentas");
+  if (ab.assignments.length === 0) out.push("(ninguna)");
+  else {
+    const kind = { bill: "suscripción", category: "categoría" } as const;
+    const rule = { item: "item", config: "config", inferred: "inferida", default: "por defecto", unassigned: "sin asignar" } as const;
+    out.push(
+      "| Tipo | Concepto | Cuenta | Regla |\n|---|---|---|---|\n" +
+        ab.assignments
+          .map((a) => `| ${kind[a.kind]} | ${esc(a.label)} | ${esc(a.accountName)} | ${rule[a.source]} |`)
+          .join("\n")
+    );
   }
   return out.join("\n\n");
 }
@@ -781,7 +798,12 @@ export async function handleProjectionConfigUpdate(
     const client = engineClient(ctx);
     const current = await readConfig(client);
     const patch = ProjectionConfigPatchSchema.parse(params.patch);
-    const merged: CashflowConfig = { ...current, ...patch, version: 1 };
+    const merged: CashflowConfig = {
+      ...current,
+      ...patch,
+      accounts: { ...current.accounts, ...patch.accounts },
+      version: 1,
+    };
     const saved = await writeConfig(client, merged);
     return text(`Configuración guardada.\n\n${json(saved)}`);
   } catch (error) {
