@@ -153,7 +153,7 @@ export const ProjectionConfigPatchSchema = CashflowConfigSchema.omit({ version: 
 
 export const ProjectionConfigUpdateSchema = z.object({
   patch: ProjectionConfigPatchSchema.describe(
-    "Subset of the configuration: horizonMonths, historyMonths, excludedCategories, subscriptionOnlyCategories, excludedAccountIds, debtLinks [{liabilityId, billId}], fxOverrides {CODE: factor to primary currency}, rangeMode. Arrays/objects replace the stored value"
+    "Subset of the configuration: horizonMonths, historyMonths, excludedCategories, subscriptionOnlyCategories, excludedAccountIds, debtLinks [{liabilityId, billId}], fxOverrides {CODE: factor to primary currency}, rangeMode, accounts {incomeAccountId, operatingAccountIds, defaultAccountId, cards:[{accountId, cutDay, payDay, fromAccountId, rule statement|fixed, fixedAmount, paymentOverrides:[{month, amount}]}]} (balance by account, credit cards and automatic top-ups). Arrays/objects replace the stored value"
   ),
 });
 
@@ -340,6 +340,56 @@ function sectionTable(
   })}`;
 }
 
+function accountBalancesSection(result: ProjectionResult, months: string[], dp: number): string {
+  const ab = result.accountBalances;
+  const primary = result.currency.code;
+  const label = (r: (typeof ab.rows)[number]) =>
+    r.kind === "card" ? `${r.name} (tarjeta)` : r.kind === "unassigned" ? "Sin asignar" : r.name;
+  const money = (v: number, vPrimary: number, cur: string) =>
+    cur === primary ? fmt(v, dp) : `${fmt(v, 2)} ${cur} (${fmt(vPrimary, dp)})`;
+  const names = new Map(ab.rows.map((r) => [r.id, label(r)]));
+  const rows: { label: string; cell: (i: number) => string; lead?: string[] }[] = ab.rows.map((r) => ({
+    label: label(r),
+    cell: (i: number) => money(r.endOfMonth[i] ?? 0, r.endOfMonthPrimary[i] ?? 0, r.currency),
+    lead: [money(r.start, r.startPrimary, r.currency)],
+  }));
+  rows.push({
+    label: "**Total**",
+    cell: (i) => `**${fmt(ab.rows.reduce((a, r) => a + (r.endOfMonthPrimary[i] ?? 0), 0), dp)}**`,
+    lead: [`**${fmt(ab.rows.reduce((a, r) => a + r.startPrimary, 0), dp)}**`],
+  });
+  const out: string[] = ["## Saldo por cuenta (fin de mes)"];
+  out.push(
+    ab.rows.length === 0
+      ? "(sin cuentas)"
+      : table(months, rows, "Cuenta", { headers: ["Hoy"], firstMonthHeader: months[0] ?? "" })
+  );
+  const bad = ab.check.map((c, i) => ({ c, m: months[i] })).filter((x) => x.c !== 0);
+  out.push(
+    bad.length === 0
+      ? "Control: suma por cuenta = saldo de cierre"
+      : `⚠ Descuadre por cuenta: ${bad.map((x) => `${x.m} ${fmt(x.c, dp)}`).join(", ")}`
+  );
+  out.push("### Transferencias proyectadas");
+  if (ab.transfers.length === 0) out.push("(ninguna)");
+  else {
+    const reason = { cardPayment: "pago de tarjeta", autoTopUp: "recarga automática" } as const;
+    const shown = ab.transfers.slice(0, 30);
+    out.push(
+      "| Fecha | Desde | Hacia | Importe | Motivo |\n|---|---|---|---:|---|\n" +
+        shown
+          .map(
+            (t) =>
+              `| ${t.date} | ${esc(names.get(t.fromId) ?? t.fromId)} | ${esc(names.get(t.toId) ?? t.toId)} | ${fmt(t.amountPrimary, dp)} | ${reason[t.reason]} |`
+          )
+          .join("\n")
+    );
+    if (ab.transfers.length > shown.length)
+      out.push(`(${ab.transfers.length - shown.length} transferencias más no mostradas; ver format=json)`);
+  }
+  return out.join("\n\n");
+}
+
 export function formatProjectionMarkdown(result: ProjectionResult, detail: "summary" | "full"): string {
   const { meta, months, currency } = result;
   const dp = currency.decimalPlaces;
@@ -400,6 +450,8 @@ export function formatProjectionMarkdown(result: ProjectionResult, detail: "summ
       line("Saldo al cierre", result.balance),
     ])
   );
+
+  out.push(accountBalancesSection(result, months, dp));
 
   out.push("## Deudas");
   if (result.debts.length === 0) out.push("(sin deudas)");
