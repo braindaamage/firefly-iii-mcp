@@ -113,7 +113,7 @@ export const ProjectionItemsListSchema = z.object({
 
 export const ProjectionItemsUpsertSchema = z.object({
   item: ItemSchema.describe(
-    "Item to create or replace (matched by id). kind: payment | income | categoryOverride | billAdjustment. categoryOverride replaces the automatic average of a category from `from` to `to` (YYYY-MM, inclusive); WITHOUT `to` it applies ONLY to the `from` month (for \"from then on\" use a far month such as 2030-12). billAdjustment, categoryOverride and repeating income accept `schedule`: amounts by month range inside one item ({from, to?, amount, range? only billAdjustment}); uncovered months use `amount`. categoryOverride and billAdjustment accept optional `accountId` (asset account the flow is paid from, for the balance by account). billAdjustment amounts may be 0 (no charge); `extendsBill: true` + `until` projects the bill's cadence inside the adjustment window even after the bill's end_date"
+    "Item to create or replace (matched by id). kind: payment | income | categoryOverride | billAdjustment. categoryOverride replaces the automatic average of a category from `from` to `to` (YYYY-MM, inclusive); WITHOUT `to` it applies ONLY to the `from` month (for \"from then on\" use a far month such as 2030-12). billAdjustment, categoryOverride and repeating income accept `schedule`: amounts by month range inside one item ({from, to?, amount, range? only billAdjustment}); uncovered months use `amount`. categoryOverride and billAdjustment accept optional `accountId` (asset account the flow is paid from, for the balance by account). repeating income accepts `repeat.day: \"lastBusinessDay\"` (each occurrence falls on the last business day of its month: Mon-Fri, minus the config `holidays`). billAdjustment amounts may be 0 (no charge); `extendsBill: true` + `until` projects the bill's cadence inside the adjustment window even after the bill's end_date"
   ),
   expected_rev: ExpectedRev,
 });
@@ -158,7 +158,7 @@ export const ProjectionConfigPatchSchema = CashflowConfigSchema.omit({ version: 
 
 export const ProjectionConfigUpdateSchema = z.object({
   patch: ProjectionConfigPatchSchema.describe(
-    "Subset of the configuration: horizonMonths, historyMonths, excludedCategories, subscriptionOnlyCategories, excludedAccountIds, debtLinks [{liabilityId, billId}], fxOverrides {CODE: factor to primary currency}, rangeMode, accounts {incomeAccountId, operatingAccountIds, defaultAccountId, cards:[{accountId, cutDay, payDay, fromAccountId, rule statement|fixed, fixedAmount, paymentOverrides:[{month, amount}]}], nonSpendingAccountIds [asset ids the inference never picks], categoryAccounts {category: accountId}, billAccounts {billId: accountId}, surplusAccountId, surplusDay (default last day of month), incomeBuffer (income-account currency), topUpSources [ordered source account ids; default [incomeAccountId]], topUpSourcesByAccount {destinationId: [sourceIds]} (only those sources for that account), surplusMinBalance (surplus-account currency)} (balance by account, credit cards and automatic top-ups). Top-level arrays/objects replace the stored value; accounts is merged by key: send only the keys you change; each key replaces its stored value"
+    "Subset of the configuration: horizonMonths, historyMonths, excludedCategories, subscriptionOnlyCategories, excludedAccountIds, holidays [YYYY-MM-DD non-business days for repeat.day lastBusinessDay], debtLinks [{liabilityId, billId}], fxOverrides {CODE: factor to primary currency}, rangeMode, accounts {incomeAccountId, operatingAccountIds, defaultAccountId, cards:[{accountId, cutDay, payDay, fromAccountId, rule statement|fixed, fixedAmount, paymentOverrides:[{month, amount}]}], nonSpendingAccountIds [asset ids the inference never picks], categoryAccounts {category: accountId}, billAccounts {billId: accountId}, surplusAccountId, surplusDay (default last day of month), incomeBuffer (income-account currency), topUpSources [ordered source account ids; default [incomeAccountId]], topUpSourcesByAccount {destinationId: [sourceIds]} (only those sources for that account), surplusMinBalance (surplus-account currency)} (balance by account, credit cards and automatic top-ups). Top-level arrays/objects replace the stored value; accounts is merged by key: send only the keys you change; each key replaces its stored value"
   ),
 });
 
@@ -465,7 +465,17 @@ export function formatProjectionMarkdown(result: ProjectionResult, detail: "summ
       line("Salidas", result.outflow),
       line("Neto", result.net),
       line("Saldo al cierre", result.balance),
+      {
+        label: "Mínimo antes del sueldo",
+        cell: (i: number) => {
+          const d = result.minBeforeIncome.date[i];
+          return fmt(result.minBeforeIncome.value[i] ?? 0, dp) + (d ? ` (${d.slice(8, 10)})` : "");
+        },
+      },
     ])
+  );
+  out.push(
+    "Mínimo antes del sueldo: saldo total más bajo del mes antes del ingreso principal (el saldo al cierre ya incluye el sueldo de fin de mes)."
   );
 
   out.push(accountBalancesSection(result, months, dp));
