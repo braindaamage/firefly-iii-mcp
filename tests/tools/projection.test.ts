@@ -597,7 +597,7 @@ describe("projection tools", () => {
       expect(md).toContain("Categoria marcador");
 
       // The payment must sit in the column of its month.
-      const headerLine = md.split("\n").find((l) => l.startsWith("| Concepto |") && l.includes(payMonth))!;
+      const headerLine = md.split("\n").find((l) => l.startsWith("| Concepto |") && l.includes("Plan ") && l.includes(payMonth))!;
       const cols = headerLine.split("|").map((c) => c.trim());
       const idxPay = cols.indexOf(payMonth);
       const idxOv = cols.indexOf(ovMonth);
@@ -605,6 +605,20 @@ describe("projection tools", () => {
       expect(payRow.split("|").map((c) => c.trim())[idxPay]).toBe("777.77");
       const ovRow = md.split("\n").find((l) => l.startsWith("| Categoria marcador"))!;
       expect(ovRow.split("|").map((c) => c.trim())[idxOv]).toBe("*555.55");
+    });
+
+    it("shows plan / real / pending for the current month", async () => {
+      await seedForGet();
+      const summary = TEXT(await handleProjectionGet(ctx, { months: 3, detail: "summary", format: "markdown" }));
+      expect(summary).toContain(`## Mes en curso (${today.slice(0, 7)})`);
+      expect(summary).toContain("| | Plan | Real | Pendiente |");
+      expect(summary.indexOf("## Mes en curso")).toBeLessThan(summary.indexOf("## Resumen mensual"));
+      const full = TEXT(await handleProjectionGet(ctx, { months: 3, detail: "full", format: "markdown" }));
+      const m = today.slice(0, 7);
+      expect(full).toContain(`Plan ${m}`);
+      expect(full).toContain(`Real ${m}`);
+      expect(full).toContain(`Pendiente ${m}`);
+      expect(full).toContain("`!` real por encima del plan");
     });
 
     it("summary detail has no per-row tables", async () => {
