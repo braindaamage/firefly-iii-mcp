@@ -542,7 +542,7 @@ describe("projection tools", () => {
       const prev = await readConfig(engine);
       const accounts = {
         incomeAccountId: "1",
-        operatingAccountIds: ["1", "2"],
+        fundAccountId: "2",
         defaultAccountId: "1",
         cards: [
           {
@@ -564,10 +564,10 @@ describe("projection tools", () => {
         categoryAccounts: {},
         billAccounts: {},
       });
-      const res2 = await handleProjectionConfigUpdate(ctx, { patch: { accounts: { operatingAccountIds: ["2"], cards: [] } } });
+      const res2 = await handleProjectionConfigUpdate(ctx, { patch: { accounts: { fundAccountId: "3", cards: [] } } });
       expect(res2.isError, TEXT(res2)).toBeFalsy();
       const cfg = await readConfig(engine);
-      expect(cfg.accounts.operatingAccountIds).toEqual(["2"]);
+      expect(cfg.accounts.fundAccountId).toBe("3");
       expect(cfg.accounts.cards).toEqual([]);
       expect(cfg.accounts.incomeAccountId).toBe("1"); // keys not in the patch are kept
       await writeConfig(engine, prev);
@@ -578,25 +578,30 @@ describe("projection tools", () => {
       const prev = await readConfig(engine);
       const accounts = {
         incomeAccountId: "1",
-        operatingAccountIds: ["1", "2"],
+        fundAccountId: "2",
         defaultAccountId: "1",
         cards: [],
         nonSpendingAccountIds: ["4"],
         categoryAccounts: { Comida: "2" },
         billAccounts: { "9": "1" },
       };
-      expect(ProjectionConfigPatchSchema.parse({ accounts: { operatingAccountIds: ["2"] } })).toEqual({
-        accounts: { operatingAccountIds: ["2"] },
+      expect(ProjectionConfigPatchSchema.parse({ accounts: { categoryAccounts: { Ocio: "3" } } })).toEqual({
+        accounts: { categoryAccounts: { Ocio: "3" } },
       });
       try {
         const r1 = await handleProjectionConfigUpdate(ctx, { patch: { accounts } });
         expect(r1.isError, TEXT(r1)).toBeFalsy();
-        const r2 = await handleProjectionConfigUpdate(ctx, { patch: { accounts: { operatingAccountIds: ["2"] } } });
+        const r2 = await handleProjectionConfigUpdate(ctx, { patch: { accounts: { categoryAccounts: { Ocio: "3" } } } });
         expect(r2.isError, TEXT(r2)).toBeFalsy();
-        expect((await readConfig(engine)).accounts).toEqual({ ...accounts, operatingAccountIds: ["2"] });
+        expect((await readConfig(engine)).accounts).toEqual({ ...accounts, categoryAccounts: { Ocio: "3" } });
       } finally {
         await writeConfig(engine, prev);
       }
+    });
+
+    it("still accepts deprecated account keys so old patches do not fail", () => {
+      const old = { accounts: { operatingAccountIds: ["1"], incomeBuffer: 100, surplusAccountId: "2" } };
+      expect(ProjectionConfigPatchSchema.parse(old)).toEqual(old);
     });
 
     it("rejects invalid values listing the field, and unknown keys at schema level", async () => {
