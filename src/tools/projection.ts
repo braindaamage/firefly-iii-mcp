@@ -158,7 +158,7 @@ export const ProjectionConfigPatchSchema = CashflowConfigSchema.omit({ version: 
 
 export const ProjectionConfigUpdateSchema = z.object({
   patch: ProjectionConfigPatchSchema.describe(
-    "Subset of the configuration: horizonMonths, historyMonths, excludedCategories, subscriptionOnlyCategories, excludedAccountIds, debtLinks [{liabilityId, billId}], fxOverrides {CODE: factor to primary currency}, rangeMode, accounts {incomeAccountId, operatingAccountIds, defaultAccountId, cards:[{accountId, cutDay, payDay, fromAccountId, rule statement|fixed, fixedAmount, paymentOverrides:[{month, amount}]}], nonSpendingAccountIds [asset ids the inference never picks], categoryAccounts {category: accountId}, billAccounts {billId: accountId}} (balance by account, credit cards and automatic top-ups). Top-level arrays/objects replace the stored value; accounts is merged by key: send only the keys you change; each key replaces its stored value"
+    "Subset of the configuration: horizonMonths, historyMonths, excludedCategories, subscriptionOnlyCategories, excludedAccountIds, debtLinks [{liabilityId, billId}], fxOverrides {CODE: factor to primary currency}, rangeMode, accounts {incomeAccountId, operatingAccountIds, defaultAccountId, cards:[{accountId, cutDay, payDay, fromAccountId, rule statement|fixed, fixedAmount, paymentOverrides:[{month, amount}]}], nonSpendingAccountIds [asset ids the inference never picks], categoryAccounts {category: accountId}, billAccounts {billId: accountId}, surplusAccountId, surplusDay (default last day of month), incomeBuffer (income-account currency)} (balance by account, credit cards and automatic top-ups). Top-level arrays/objects replace the stored value; accounts is merged by key: send only the keys you change; each key replaces its stored value"
   ),
 });
 
@@ -378,7 +378,7 @@ function accountBalancesSection(result: ProjectionResult, months: string[], dp: 
   out.push("### Transferencias proyectadas");
   if (ab.transfers.length === 0) out.push("(ninguna)");
   else {
-    const reason = { cardPayment: "pago de tarjeta", autoTopUp: "recarga automática" } as const;
+    const reason = { cardPayment: "pago de tarjeta", autoTopUp: "recarga automática", surplus: "excedente" } as const;
     const shown = ab.transfers.slice(0, 30);
     out.push(
       "| Fecha | Desde | Hacia | Importe | Motivo |\n|---|---|---|---:|---|\n" +
