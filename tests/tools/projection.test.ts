@@ -277,6 +277,35 @@ describe("projection tools", () => {
     });
   });
 
+  describe("schedule (engine 0.1.6)", () => {
+    it("lists the stretches and marks the applied stretch in projection_get", async () => {
+      const [y, m] = today.split("-").map(Number);
+      const mon = (k: number) => {
+        const d = new Date(Date.UTC(y!, m! - 1 + k, 1));
+        return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+      };
+      const r = await rev();
+      const res = await handleProjectionItemsUpsert(ctx, {
+        item: {
+          id: "ov-sched",
+          kind: "categoryOverride",
+          status: "fixed",
+          category: "Tramos prueba",
+          from: mon(1),
+          to: mon(3),
+          amount: 10,
+          currency: "EUR",
+          schedule: [{ from: mon(2), amount: 25 }],
+        } as Item,
+        expected_rev: r,
+      });
+      expect(res.isError).toBeFalsy();
+      expect(TEXT(await handleProjectionItemsList(ctx, {}))).toContain(`tramos: desde ${mon(2)} 25.00`);
+      const md = TEXT(await handleProjectionGet(ctx, { months: 4, detail: "full", format: "markdown" }));
+      expect(md).toContain(`[tramo ${mon(2)}]`);
+    });
+  });
+
   // ─── replace_series ───────────────────────────────────────────────────────
 
   describe("projection_items_replace_series", () => {
