@@ -279,14 +279,21 @@ const BLOCK = 12;
 
 function table(
   months: string[],
-  rows: { label: string; cell: (i: number) => string }[],
-  firstHeader = "Concepto"
+  rows: { label: string; cell: (i: number) => string; lead?: string[] }[],
+  firstHeader = "Concepto",
+  lead?: { headers: string[]; firstMonthHeader: string }
 ): string {
-  const blocks = chunk(months, BLOCK).map(({ start, items }) => {
-    const head = `| ${firstHeader} | ${items.join(" | ")} |`;
-    const sep = `|---|${items.map(() => "---:").join("|")}|`;
+  const blocks = chunk(months, BLOCK).map(({ start, items }, bi) => {
+    const useLead = lead !== undefined && bi === 0;
+    const heads = useLead ? [...lead.headers, lead.firstMonthHeader, ...items.slice(1)] : items;
+    const head = `| ${firstHeader} | ${heads.join(" | ")} |`;
+    const sep = `|---|${heads.map(() => "---:").join("|")}|`;
     const body = rows
-      .map((r) => `| ${esc(r.label)} | ${items.map((_, k) => r.cell(start + k)).join(" | ")} |`)
+      .map((r) => {
+        const cells = items.map((_, k) => r.cell(start + k));
+        const all = useLead ? [...(r.lead ?? lead.headers.map(() => "")), ...cells] : cells;
+        return `| ${esc(r.label)} | ${all.join(" | ")} |`;
+      })
       .join("\n");
     return `${head}\n${sep}\n${body}`;
   });
@@ -303,11 +310,34 @@ function rowCell(row: Row, i: number, dp: number): string {
   return `${marks}${v}${range}${stretch}`;
 }
 
-function sectionTable(title: string, section: Section, months: string[], dp: number): string {
+function planActualCells(plan: number | undefined, actual: number | undefined, dp: number, outflow: boolean): string[] {
+  const over = outflow && plan !== undefined && actual !== undefined && actual > plan;
+  return [plan === undefined ? "" : fmt(plan, dp), actual === undefined ? "" : `${fmt(actual, dp)}${over ? "!" : ""}`];
+}
+
+function sectionTable(
+  title: string,
+  section: Section,
+  months: string[],
+  dp: number,
+  outflow: boolean,
+  currentMonth: string
+): string {
   if (section.rows.length === 0) return `### ${title}\n\n(sin filas)`;
-  const rows = section.rows.map((r) => ({ label: r.label, cell: (i: number) => rowCell(r, i, dp) }));
-  rows.push({ label: "**Total**", cell: (i) => `**${fmt(section.total[i] ?? 0, dp)}**` });
-  return `### ${title}\n\n${table(months, rows)}`;
+  const rows: { label: string; cell: (i: number) => string; lead?: string[] }[] = section.rows.map((r) => ({
+    label: r.label,
+    cell: (i: number) => rowCell(r, i, dp),
+    lead: planActualCells(r.plan, r.actual, dp, outflow),
+  }));
+  rows.push({
+    label: "**Total**",
+    cell: (i) => `**${fmt(section.total[i] ?? 0, dp)}**`,
+    lead: planActualCells(section.planTotal, section.actualTotal, dp, outflow).map((c) => (c ? `**${c}**` : c)),
+  });
+  return `### ${title}\n\n${table(months, rows, "Concepto", {
+    headers: [`Plan ${currentMonth}`, `Real ${currentMonth}`],
+    firstMonthHeader: `Pendiente ${currentMonth}`,
+  })}`;
 }
 
 export function formatProjectionMarkdown(result: ProjectionResult, detail: "summary" | "full"): string {
@@ -336,6 +366,25 @@ export function formatProjectionMarkdown(result: ProjectionResult, detail: "summ
         ? [`- Ingreso mensual de referencia (historia, no sumado): ${fmt(result.incomeReference, dp)}`]
         : []),
     ].join("\n")
+  );
+
+  const cm = result.currentMonth;
+  const cmRow = (label: string, plan: number, actual: number, pending: number | undefined) =>
+    `| ${label} | ${fmt(plan, dp)} | ${fmt(actual, dp)} | ${fmt(pending ?? 0, dp)} |`;
+  out.push(
+    [
+      `## Mes en curso (${cm.month})`,
+      "| | Plan | Real | Pendiente |\n|---|---:|---:|---:|\n" +
+        [
+          cmRow("Ingresos", result.income.planTotal, result.income.actualTotal, result.income.total[0]),
+          cmRow("Gasto variable", result.variable.planTotal, result.variable.actualTotal, result.variable.total[0]),
+          cmRow("Suscripciones", result.bills.planTotal, result.bills.actualTotal, result.bills.total[0]),
+          cmRow("Pagos previstos", result.payments.planTotal, result.payments.actualTotal, result.payments.total[0]),
+          cmRow("Salidas", cm.plan.outflow, cm.actual.outflow, result.outflow[0]),
+          cmRow("Neto", cm.plan.net, cm.actual.net, result.net[0]),
+        ].join("\n"),
+      "Pendiente es lo que falta del mes y es lo que usa el saldo; Real son movimientos de Firefly hasta hoy. El real de Pagos previstos e Ingresos sale solo de los journals vinculados con projection_items_mark_paid.",
+    ].join("\n\n")
   );
 
   out.push("## Resumen mensual");
@@ -392,11 +441,11 @@ export function formatProjectionMarkdown(result: ProjectionResult, detail: "summ
   }
 
   if (detail === "full") {
-    out.push("## Detalle\n\nMarcas: `*` importe manual (override), `~` estimado (con rango entre paréntesis), `[tramo AAAA-MM]` tramo del `schedule` aplicado.");
-    out.push(sectionTable("Ingresos", result.income, months, dp));
-    out.push(sectionTable("Gasto variable por categoría", result.variable, months, dp));
-    out.push(sectionTable("Suscripciones", result.bills, months, dp));
-    out.push(sectionTable("Pagos previstos (por serie o pago)", result.payments, months, dp));
+    out.push("## Detalle\n\nMarcas: `*` importe manual (override), `~` estimado (con rango entre paréntesis), `[tramo AAAA-MM]` tramo del `schedule` aplicado, `!` real por encima del plan. Plan = mes completo, Real = hasta hoy, Pendiente = lo que falta del mes en curso.");
+    out.push(sectionTable("Ingresos", result.income, months, dp, false, cm.month));
+    out.push(sectionTable("Gasto variable por categoría", result.variable, months, dp, true, cm.month));
+    out.push(sectionTable("Suscripciones", result.bills, months, dp, true, cm.month));
+    out.push(sectionTable("Pagos previstos (por serie o pago)", result.payments, months, dp, true, cm.month));
   }
 
   return out.join("\n\n");
