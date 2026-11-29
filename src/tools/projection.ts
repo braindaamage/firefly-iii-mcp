@@ -151,14 +151,23 @@ export const ProjectionItemsExportSchema = z.object({
 });
 
 // `accounts` in the patch is partial too (no required keys, no injected defaults) and is merged by key.
+// In `accounts`, null deletes the key from the stored configuration.
+const AccountsPatchSchema = z
+  .object(
+    Object.fromEntries(
+      Object.entries(AccountsConfigSchema.partial().shape).map(([k, v]) => [k, (v as z.ZodTypeAny).nullable().optional()]),
+    ) as unknown as { [K in keyof typeof AccountsConfigSchema.shape]: z.ZodOptional<z.ZodTypeAny> },
+  )
+  .strict();
+
 export const ProjectionConfigPatchSchema = CashflowConfigSchema.omit({ version: true })
-  .extend({ accounts: AccountsConfigSchema.partial() })
+  .extend({ accounts: AccountsPatchSchema })
   .partial()
   .strict();
 
 export const ProjectionConfigUpdateSchema = z.object({
   patch: ProjectionConfigPatchSchema.describe(
-    "Subset of the configuration: horizonMonths, historyMonths, excludedCategories, subscriptionOnlyCategories, excludedAccountIds, holidays [YYYY-MM-DD non-business days for repeat.day lastBusinessDay], debtLinks [{liabilityId, billId}], fxOverrides {CODE: factor to primary currency}, rangeMode, accounts {incomeAccountId, fundAccountId, cards:[{accountId, cutDay, payDay, fromAccountId, rule statement|fixed, fixedAmount, paymentOverrides:[{month, amount}]}], defaultAccountId, nonSpendingAccountIds [asset ids the inference never picks], categoryAccounts {category: accountId}, billAccounts {billId: accountId}}. Money between own accounts follows one automatic policy: on each salary day every account with payments receives what it needs until the next salary (from the income account, then the fund), the income account keeps its own payments, the rest goes to the fund; removed options are ignored. Top-level arrays/objects replace the stored value; accounts is merged by key: send only the keys you change; each key replaces its stored value"
+    "Subset of the configuration: horizonMonths, historyMonths, excludedCategories, subscriptionOnlyCategories, excludedAccountIds, holidays [YYYY-MM-DD non-business days for repeat.day lastBusinessDay], debtLinks [{liabilityId, billId}], fxOverrides {CODE: factor to primary currency}, rangeMode, accounts {incomeAccountId, fundAccountId, cards:[{accountId, cutDay, payDay, fromAccountId, rule statement|fixed, fixedAmount, paymentOverrides:[{month, amount}]}], defaultAccountId, nonSpendingAccountIds [asset ids the inference never picks], categoryAccounts {category: accountId}, billAccounts {billId: accountId}}. Money between own accounts follows one automatic policy: on each salary day every account with payments receives what it needs until the next salary (from the income account, then the fund), the income account keeps its own payments, the rest goes to the fund; removed options are ignored. Top-level arrays/objects replace the stored value; accounts is merged by key: send only the keys you change; each key replaces its stored value; null removes the key"
   ),
 });
 
@@ -815,12 +824,15 @@ export async function handleProjectionConfigUpdate(
     const client = engineClient(ctx);
     const current = await readConfig(client);
     const patch = ProjectionConfigPatchSchema.parse(params.patch);
-    const merged: CashflowConfig = {
+    // accounts is merged by key; a null value (in the patch or left stored by older versions) removes the key.
+    const accounts: Record<string, unknown> = { ...current.accounts, ...(patch.accounts ?? {}) };
+    for (const k of Object.keys(accounts)) if (accounts[k] === null) delete accounts[k];
+    const merged = {
       ...current,
       ...patch,
-      accounts: { ...current.accounts, ...patch.accounts },
+      accounts,
       version: 1,
-    };
+    } as CashflowConfig;
     const saved = await writeConfig(client, merged);
     return text(`Configuración guardada.\n\n${json(saved)}`);
   } catch (error) {
