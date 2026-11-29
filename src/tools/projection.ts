@@ -659,10 +659,18 @@ export function formatProjectionMarkdown(
           return fmt(result.minBeforeIncome.value[i] ?? 0, dp) + (d ? ` (${d.slice(8, 10)})` : "");
         },
       },
+      {
+        label: "Caja antes del sueldo (sin tarjetas)",
+        cell: (i: number) => {
+          const d = result.cashBeforeIncome.date[i];
+          return fmt(result.cashBeforeIncome.value[i] ?? 0, dp) + (d ? ` (${d.slice(8, 10)})` : "");
+        },
+      },
     ])
   );
   out.push(
-    "Mínimo antes del sueldo: saldo total más bajo del mes antes del ingreso principal (el saldo al cierre ya incluye el sueldo de fin de mes)."
+    "Mínimo antes del sueldo: saldo total más bajo del mes antes del ingreso principal (el saldo al cierre ya incluye el sueldo de fin de mes).\n\n" +
+      "Caja antes del sueldo: lo más bajo que tendrán las cuentas que no son tarjeta antes del ingreso principal; la deuda de tarjeta no cuenta hasta su pago."
   );
 
   out.push(accountBalancesSection(result, months, dp));
@@ -747,12 +755,12 @@ function comparisonSection(rows: ReturnType<typeof compareScenarios>, months: st
   const out: string[] = ["## Comparación de escenarios"];
   out.push(
     "| Escenario | Saldo al cierre de " +
-      `${months[months.length - 1] ?? ""} | Peor mínimo antes del sueldo (mes) | Meses con mínimo negativo | Fondo al final | Diferencia vs Base al final |\n` +
-      "|---|---:|---:|---:|---:|---:|\n" +
+      `${months[months.length - 1] ?? ""} | Peor mínimo antes del sueldo (mes) | Meses con mínimo negativo | Peor caja antes del sueldo (mes) | Meses con caja negativa | Fondo al final | Diferencia vs Base al final |\n` +
+      "|---|---:|---:|---:|---:|---:|---:|---:|\n" +
       rows
         .map(
           (r) =>
-            `| ${esc(r.name)} | ${fmt(last(r.closingBalance), dp)} | ${fmt(r.worstMin.value, dp)} (${r.worstMin.month}) | ${r.negativeMonths} | ${
+            `| ${esc(r.name)} | ${fmt(last(r.closingBalance), dp)} | ${fmt(r.worstMin.value, dp)} (${r.worstMin.month}) | ${r.negativeMonths} | ${fmt(r.worstCash.value, dp)} (${r.worstCash.month}) | ${r.negativeCashMonths} | ${
               r.fundBalanceAtEnd === null ? "—" : fmt(r.fundBalanceAtEnd, dp)
             } | ${fmt(r.diffVsBaseAtEnd, dp)} |`
         )
@@ -780,6 +788,9 @@ function comparisonSection(rows: ReturnType<typeof compareScenarios>, months: st
 
   out.push("### Saldo al cierre por mes");
   out.push(table(months, rows.map((r) => ({ label: r.name, cell: (i: number) => fmt(r.closingBalance[i] ?? 0, dp) })), "Escenario"));
+
+  out.push("### Caja antes del sueldo por mes");
+  out.push(table(months, rows.map((r) => ({ label: r.name, cell: (i: number) => fmt(r.cashBeforeIncome[i] ?? 0, dp) })), "Escenario"));
   return out.join("\n\n");
 }
 

@@ -755,6 +755,9 @@ describe("projection tools", () => {
       expect(summary).toContain(`## Mes en curso (${today.slice(0, 7)})`);
       expect(summary).toContain("| | Plan | Real | Pendiente |");
       expect(summary).toContain("Mínimo antes del sueldo");
+      expect(summary).toContain("| Caja antes del sueldo (sin tarjetas) |");
+      expect(summary.indexOf("| Caja antes del sueldo (sin tarjetas) |")).toBeGreaterThan(summary.indexOf("| Mínimo antes del sueldo |"));
+      expect(summary).toContain("la deuda de tarjeta no cuenta hasta su pago.");
       expect(summary.indexOf("## Mes en curso")).toBeLessThan(summary.indexOf("## Resumen mensual"));
       const full = TEXT(await handleProjectionGet(ctx, { months: 3, detail: "full", format: "markdown" }));
       const m = today.slice(0, 7);
@@ -1158,6 +1161,9 @@ describe("projection tools", () => {
       expect(cmp).toContain("Diferencia vs Base al final");
       expect(cmp).toContain("### Mes de pago de las deudas");
       expect(cmp).toContain("### Saldo al cierre por mes");
+      expect(cmp).toContain("Peor caja antes del sueldo (mes)");
+      expect(cmp).toContain("Meses con caja negativa");
+      expect(cmp).toContain("### Caja antes del sueldo por mes");
       expect(cmp).toContain("| Escenario test F |");
       expect(cmp).toContain("| Base |");
 
