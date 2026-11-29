@@ -674,6 +674,7 @@ describe("projection tools", () => {
       const summary = TEXT(await handleProjectionGet(ctx, { months: 3, detail: "summary", format: "markdown" }));
       expect(summary).toContain(`## Mes en curso (${today.slice(0, 7)})`);
       expect(summary).toContain("| | Plan | Real | Pendiente |");
+      expect(summary).toContain("Mínimo antes del sueldo");
       expect(summary.indexOf("## Mes en curso")).toBeLessThan(summary.indexOf("## Resumen mensual"));
       const full = TEXT(await handleProjectionGet(ctx, { months: 3, detail: "full", format: "markdown" }));
       const m = today.slice(0, 7);
