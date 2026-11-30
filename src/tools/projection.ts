@@ -11,6 +11,7 @@ import {
   RevConflictError,
   InvalidOperationError,
   ItemNotFoundError,
+  applyAnnotationsOperation,
   applyItemsOperation,
   applyScenarioItemsOperation,
   compareScenarios,
@@ -20,23 +21,30 @@ import {
   createFireflyClient,
   exportItems,
   loadProjectionData,
+  readAnnotations,
   readConfig,
   readItems,
   readScenarioIndex,
   renameScenario,
+  resolveAnnotationsChain,
   resolveScenarioItems,
   scenarioDiff,
+  writeAnnotations,
   writeConfig,
   writeItems,
 } from "firefly-cashflow-engine";
 import type {
+  ActiveReminder,
+  AnnotationsOperation,
   CashflowConfig,
   FetchLike,
   FireflyClient as EngineClient,
   Item,
   ItemsOperation,
   ProjectionResult,
+  Reminder,
   ScenarioEntry,
+  ScopeNote,
   ScenarioIndex,
   Row,
   Section,
@@ -235,6 +243,97 @@ export type ProjectionItemsListParams = z.infer<typeof ProjectionItemsListSchema
 export type ProjectionItemsUpsertParams = z.input<typeof ProjectionItemsUpsertSchema>;
 export type ProjectionItemsReplaceSeriesParams = z.input<typeof ProjectionItemsReplaceSeriesSchema>;
 export type ProjectionItemsMarkPaidParams = z.input<typeof ProjectionItemsMarkPaidSchema>;
+// ─── Notes and reminders (annotations) ────────────────────────────────────────
+
+const AnnotationsScenarioParam = z
+  .string()
+  .min(1)
+  .optional()
+  .describe(
+    'Scope: "base" (default) or a saved scenario id (see projection_scenarios_list). Each scope has its own note and reminders; a scenario also sees those of its origins (Base included when it descends from Base)'
+  );
+
+const AnnotationsExpectedRev = z
+  .number()
+  .int()
+  .nonnegative()
+  .describe(
+    "Revision of the notes/reminders document of this scope (rev from projection_annotations_list with the same scenario). The write fails if it changed since. It is NOT the items rev"
+  );
+
+export const ProjectionAnnotationsListSchema = z.object({
+  scenario: AnnotationsScenarioParam,
+});
+
+export const ProjectionNoteSetSchema = z.object({
+  scenario: AnnotationsScenarioParam,
+  text: z
+    .string()
+    .max(4000)
+    .describe("Free text of the note of this scope (max 4000 characters, line breaks kept). Empty string deletes the note"),
+  expected_rev: AnnotationsExpectedRev,
+});
+
+const ReminderInput = z.object({
+  id: z
+    .string()
+    .regex(/^[a-z0-9][a-z0-9-_.]{0,79}$/, "Lower-case slug [a-z0-9][a-z0-9-_.]{0,79}")
+    .optional()
+    .describe("Reminder id (lower-case slug). Omit to create one: a unique slug is generated from the text. An existing id replaces that reminder"),
+  text: z.string().min(1).max(500).describe("What to remember (max 500 characters)"),
+  leadDays: z
+    .number()
+    .int()
+    .min(0)
+    .max(90)
+    .optional()
+    .describe("Days of notice: the reminder shows from (due date − leadDays). Default 7"),
+  date: z
+    .string()
+    .optional()
+    .describe("YYYY-MM-DD (due that day) or YYYY-MM (due the last day of the month). It closes by itself once the date has passed"),
+  itemId: z
+    .string()
+    .min(1)
+    .optional()
+    .describe("Id of a payment item: due on that item's date (it follows if the item moves) and closes when the item is paid"),
+  seriesId: z
+    .string()
+    .min(1)
+    .optional()
+    .describe("Id of a payment series: creates one reminder per pending (unpaid) payment of the series"),
+  dismissed: z.boolean().optional().describe("true = closed by hand (prefer projection_reminder_dismiss)"),
+  dismissedItemIds: z
+    .array(z.string())
+    .optional()
+    .describe("Series reminders: ids of the payments already dismissed one by one"),
+});
+
+export const ProjectionReminderUpsertSchema = z.object({
+  scenario: AnnotationsScenarioParam,
+  reminder: ReminderInput.describe(
+    "Reminder to create or replace. Exactly one of date, itemId or seriesId is required"
+  ),
+  expected_rev: AnnotationsExpectedRev,
+});
+
+export const ProjectionReminderDismissSchema = z.object({
+  scenario: AnnotationsScenarioParam,
+  id: z.string().min(1).describe("Reminder id"),
+  item_id: z
+    .string()
+    .min(1)
+    .optional()
+    .describe("Series reminders only: dismiss just the occurrence of this payment id. Omit to dismiss the whole reminder"),
+  expected_rev: AnnotationsExpectedRev,
+});
+
+export const ProjectionReminderDeleteSchema = z.object({
+  scenario: AnnotationsScenarioParam,
+  id: z.string().min(1).describe("Reminder id"),
+  expected_rev: AnnotationsExpectedRev,
+});
+
 export type ProjectionItemsDeleteParams = z.input<typeof ProjectionItemsDeleteSchema>;
 export type ProjectionItemsExportParams = z.infer<typeof ProjectionItemsExportSchema>;
 export type ProjectionScenarioCreateParams = z.input<typeof ProjectionScenarioCreateSchema>;
@@ -242,6 +341,11 @@ export type ProjectionScenarioRenameParams = z.input<typeof ProjectionScenarioRe
 export type ProjectionScenarioDeleteParams = z.input<typeof ProjectionScenarioDeleteSchema>;
 export type ProjectionScenarioDiffParams = z.input<typeof ProjectionScenarioDiffSchema>;
 export type ProjectionConfigUpdateParams = z.input<typeof ProjectionConfigUpdateSchema>;
+export type ProjectionAnnotationsListParams = z.input<typeof ProjectionAnnotationsListSchema>;
+export type ProjectionNoteSetParams = z.input<typeof ProjectionNoteSetSchema>;
+export type ProjectionReminderUpsertParams = z.input<typeof ProjectionReminderUpsertSchema>;
+export type ProjectionReminderDismissParams = z.input<typeof ProjectionReminderDismissSchema>;
+export type ProjectionReminderDeleteParams = z.input<typeof ProjectionReminderDeleteSchema>;
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -258,11 +362,13 @@ function zodDetail(error: ZodError): string {
 }
 
 /** Maps engine and API errors to readable tool errors. */
-export function projectionError(action: string, error: unknown): CallToolResult {
+export function projectionError(
+  action: string,
+  error: unknown,
+  listTool = "projection_items_list"
+): CallToolResult {
   if (error instanceof RevConflictError) {
-    return fail(
-      `La lista cambió (rev actual ${error.currentRev}). Vuelve a leer con projection_items_list y repite.`
-    );
+    return fail(`La lista cambió (rev actual ${error.currentRev}). Vuelve a leer con ${listTool} y repite.`);
   }
   if (error instanceof ZodError) {
     return fail(`Error ${action}: validación fallida: ${zodDetail(error)}`);
@@ -670,6 +776,8 @@ export function formatProjectionMarkdown(
   );
 
   out.push(milestonesSection(result, dp));
+  if (result.notes.length > 0) out.push(notesSection(result.notes));
+  if (result.reminders.length > 0) out.push(remindersSection(result.reminders, dp));
 
   const cm = result.currentMonth;
   const cmRow = (label: string, plan: number, actual: number, pending: number | undefined) =>
@@ -778,6 +886,25 @@ export function formatProjectionMarkdown(
   return out.join("\n\n");
 }
 
+/** Notes of the scopes visible to the projection (most general first). */
+function notesSection(notes: ScopeNote[]): string {
+  return ["## Notas", ...notes.map((n) => `**${n.scopeName}**: ${n.text}`)].join("\n\n");
+}
+
+/** Reminders visible today. Days: negative = overdue. */
+function remindersSection(reminders: ActiveReminder[], dp: number): string {
+  const rows = reminders.map((r) => {
+    const days = r.overdue ? `${r.daysLeft} (vencido)` : String(r.daysLeft);
+    const item = r.itemId ? `${esc(r.itemDescription ?? r.itemId)} (${r.itemId})` : "—";
+    const amount = r.amount === undefined ? "—" : fmt(r.amount, dp);
+    return `| ${r.dueDate} | ${days} | ${esc(r.text)} | ${item} | ${amount} | ${esc(r.scopeName)} | ${r.reminderId} |`;
+  });
+  return (
+    "## Recordatorios\n\n| Fecha | Días | Texto | Item | Importe | Escenario | Id |\n|---|---:|---|---|---:|---|---|\n" +
+    rows.join("\n")
+  );
+}
+
 /** Loads and computes the projection of Base or of a saved scenario with the same horizon and range mode. */
 async function computeFor(
   ctx: ProjectionContext,
@@ -792,11 +919,13 @@ async function computeFor(
     today,
     ...(scenario === "base" ? {} : { scenario }),
   });
+  const annotations = await resolveAnnotationsChain(engineClient(ctx), scenario);
   const result = computeProjection({
     today: data.today,
     data,
     config: data.config,
     items: data.itemsDoc.items,
+    annotations,
     ...(params.months !== undefined ? { horizonMonths: params.months } : {}),
     ...(params.range_mode ? { rangeMode: params.range_mode } : {}),
   });
@@ -908,10 +1037,12 @@ export async function handleProjectionGet(
     const storedIds = new Set(data.itemsDoc.items.map((i) => i.id));
     const unknownRemove = removeIds.filter((id) => !storedIds.has(id));
     const removeSet = new Set(removeIds);
+    const annotations = await resolveAnnotationsChain(engine, isBase(params.scenario) ? "base" : params.scenario!);
     const result = computeProjection({
       today: data.today,
       data,
       config: data.config,
+      annotations,
       items: removeSet.size > 0 ? data.itemsDoc.items.filter((i) => !removeSet.has(i.id)) : data.itemsDoc.items,
       ...(params.scenario_items ? { scenarioItems: params.scenario_items as Item[] } : {}),
       ...(params.months !== undefined ? { horizonMonths: params.months } : {}),
@@ -1330,6 +1461,165 @@ export async function handleProjectionConfigUpdate(
   }
 }
 
+// ─── Notes and reminders handlers ─────────────────────────────────────────────
+
+const LIST_TOOL = "projection_annotations_list";
+
+/** Validates the scope and returns its id and a readable label. */
+async function annotationScope(client: EngineClient, scenario: string | undefined): Promise<{ id: string; label: string }> {
+  if (isBase(scenario)) return { id: "base", label: "Base" };
+  const entry = findScenario(await readScenarioIndex(client), scenario!);
+  return { id: entry.id, label: `escenario "${entry.name}" (${entry.id})` };
+}
+
+/** Lower-case slug from a text (accents removed), unique among `taken`. */
+export function reminderSlug(text: string, taken: Set<string>): string {
+  const base =
+    text
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 40)
+      .replace(/-+$/, "") || "recordatorio";
+  let id = base;
+  for (let n = 2; taken.has(id); n++) id = `${base}-${n}`;
+  return id;
+}
+
+function requireReminder(doc: { reminders: Reminder[] }, id: string): void {
+  if (!doc.reminders.some((r) => r.id === id)) {
+    const known = doc.reminders.map((r) => r.id).join(", ") || "(ninguno)";
+    throw new InvalidOperationError(`No existe el recordatorio "${id}" en este ámbito. Recordatorios: ${known}. Usa ${LIST_TOOL}`);
+  }
+}
+
+/** Reads the scope's document, applies the operation and saves it with the optimistic rev. */
+async function applyAnnotations(
+  ctx: ProjectionContext,
+  scenario: string | undefined,
+  expectedRev: number,
+  build: (doc: Awaited<ReturnType<typeof readAnnotations>>) => AnnotationsOperation
+) {
+  const client = engineClient(ctx);
+  const scope = await annotationScope(client, scenario);
+  const doc = await readAnnotations(client, scope.id);
+  if (doc.rev !== expectedRev) throw new RevConflictError(expectedRev, doc.rev);
+  const { doc: next } = applyAnnotationsOperation(doc, build(doc), { now: nowIso() });
+  const saved = await writeAnnotations(client, scope.id, next, expectedRev, { now: next.updatedAt });
+  return { scope, saved };
+}
+
+export async function handleProjectionAnnotationsList(
+  ctx: ProjectionContext,
+  params: ProjectionAnnotationsListParams
+): Promise<CallToolResult> {
+  try {
+    const client = engineClient(ctx);
+    const scope = await annotationScope(client, params.scenario);
+    const chain = await resolveAnnotationsChain(client, scope.id);
+    const doc = await readAnnotations(client, scope.id);
+    const inherited = chain.filter((c) => c.scopeId !== scope.id && (c.note.trim() !== "" || c.reminders.length > 0));
+    const parts = [
+      `# Notas y recordatorios de ${scope.label}`,
+      `rev: ${doc.rev} (úsalo como expected_rev con scenario="${scope.id}") · actualizado: ${doc.updatedAt || "—"}`,
+      `## Nota propia\n\n${doc.note === "" ? "(sin nota)" : doc.note}`,
+      `## Recordatorios propios (${doc.reminders.length})\n\n${doc.reminders.length === 0 ? "(ninguno)" : json(doc.reminders)}`,
+      `## Heredado de la cadena de orígenes (solo lectura aquí; se edita con scenario=<id de origen>)`,
+    ];
+    if (inherited.length === 0) parts.push("(nada heredado)");
+    else {
+      for (const c of inherited) {
+        parts.push(
+          `### ${c.scopeName} (${c.scopeId})\n\nNota: ${c.note.trim() === "" ? "(sin nota)" : c.note}\n\nRecordatorios: ${
+            c.reminders.length === 0 ? "(ninguno)" : json(c.reminders)
+          }`
+        );
+      }
+    }
+    return text(parts.join("\n\n"));
+  } catch (error) {
+    return projectionError("listing projection annotations", error, LIST_TOOL);
+  }
+}
+
+export async function handleProjectionNoteSet(
+  ctx: ProjectionContext,
+  params: ProjectionNoteSetParams
+): Promise<CallToolResult> {
+  try {
+    const { scope, saved } = await applyAnnotations(ctx, params.scenario, params.expected_rev, () => ({
+      op: "setNote",
+      text: params.text,
+    }));
+    return text(
+      `${saved.note === "" ? "Nota borrada" : "Nota guardada"} en ${scope.label}. Nuevo rev: ${saved.rev}` +
+        (saved.note === "" ? "" : `\n\n${saved.note}`)
+    );
+  } catch (error) {
+    return projectionError("setting projection note", error, LIST_TOOL);
+  }
+}
+
+export async function handleProjectionReminderUpsert(
+  ctx: ProjectionContext,
+  params: ProjectionReminderUpsertParams
+): Promise<CallToolResult> {
+  try {
+    const { scope, saved } = await applyAnnotations(ctx, params.scenario, params.expected_rev, (doc) => ({
+      op: "upsertReminder",
+      reminder: {
+        ...params.reminder,
+        id: params.reminder.id ?? reminderSlug(params.reminder.text, new Set(doc.reminders.map((r) => r.id))),
+      },
+    }));
+    const id = params.reminder.id ?? saved.reminders[saved.reminders.length - 1]!.id;
+    const reminder: Reminder | undefined = saved.reminders.find((r) => r.id === id);
+    return text(`Recordatorio guardado en ${scope.label}. Nuevo rev: ${saved.rev}\n\n${json(reminder)}`);
+  } catch (error) {
+    return projectionError("upserting projection reminder", error, LIST_TOOL);
+  }
+}
+
+export async function handleProjectionReminderDismiss(
+  ctx: ProjectionContext,
+  params: ProjectionReminderDismissParams
+): Promise<CallToolResult> {
+  try {
+    const { scope, saved } = await applyAnnotations(ctx, params.scenario, params.expected_rev, (doc) => {
+      requireReminder(doc, params.id);
+      return {
+        op: "dismissReminder",
+        id: params.id,
+        ...(params.item_id !== undefined ? { itemId: params.item_id } : {}),
+      };
+    });
+    return text(
+      `Recordatorio ${params.id} descartado${params.item_id ? ` (pago ${params.item_id})` : ""} en ${scope.label}. Nuevo rev: ${saved.rev}\n\n${json(
+        saved.reminders.find((r) => r.id === params.id)
+      )}`
+    );
+  } catch (error) {
+    return projectionError("dismissing projection reminder", error, LIST_TOOL);
+  }
+}
+
+export async function handleProjectionReminderDelete(
+  ctx: ProjectionContext,
+  params: ProjectionReminderDeleteParams
+): Promise<CallToolResult> {
+  try {
+    const { scope, saved } = await applyAnnotations(ctx, params.scenario, params.expected_rev, (doc) => {
+      requireReminder(doc, params.id);
+      return { op: "deleteReminder", id: params.id };
+    });
+    return text(`Recordatorio ${params.id} borrado de ${scope.label}. Nuevo rev: ${saved.rev}`);
+  } catch (error) {
+    return projectionError("deleting projection reminder", error, LIST_TOOL);
+  }
+}
+
 // ─── Annotations ──────────────────────────────────────────────────────────────
 
 export const projectionGetAnnotations = {
@@ -1421,5 +1711,40 @@ export const projectionConfigUpdateAnnotations = {
   readOnlyHint: false,
   destructiveHint: false,
   idempotentHint: true,
+  openWorldHint: true,
+};
+export const projectionAnnotationsListAnnotations = {
+  title: "List Projection Notes and Reminders",
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: true,
+};
+export const projectionNoteSetAnnotations = {
+  title: "Set Projection Note",
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: true,
+};
+export const projectionReminderUpsertAnnotations = {
+  title: "Upsert Projection Reminder",
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: true,
+};
+export const projectionReminderDismissAnnotations = {
+  title: "Dismiss Projection Reminder",
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: true,
+};
+export const projectionReminderDeleteAnnotations = {
+  title: "Delete Projection Reminder",
+  readOnlyHint: false,
+  destructiveHint: true,
+  idempotentHint: false,
   openWorldHint: true,
 };

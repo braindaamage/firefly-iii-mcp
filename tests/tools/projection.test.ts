@@ -26,6 +26,12 @@ import {
   handleProjectionScenarioRename,
   handleProjectionScenarioDelete,
   handleProjectionScenarioDiff,
+  handleProjectionAnnotationsList,
+  handleProjectionNoteSet,
+  handleProjectionReminderUpsert,
+  handleProjectionReminderDismiss,
+  handleProjectionReminderDelete,
+  reminderSlug,
   localToday,
   fetchWithTimeout,
   ProjectionItemsUpsertSchema,
@@ -1237,6 +1243,186 @@ describe("projection tools", () => {
       expect(bad.isError).toBe(true);
       const mix = await handleProjectionGet(ctx, { detail: "summary", format: "markdown", compare: [id], scenario_remove_ids: ["x"] });
       expect(mix.isError).toBe(true);
+    });
+  });
+  // ─── notes and reminders (engine 0.18.0) ──────────────────────────────────
+
+  describe("notes and reminders", () => {
+    const PREF = "costExplorer.annotations.base";
+    const created: string[] = [];
+    let prevAnnotations: unknown = null;
+    const empty = () => ({ version: 1, rev: 0, updatedAt: new Date(0).toISOString(), note: "", reminders: [] });
+
+    beforeAll(async () => {
+      prevAnnotations = await rawPref(PREF);
+    });
+    beforeEach(async () => {
+      await putRaw(PREF, empty());
+    });
+    afterAll(async () => {
+      for (const id of [...created].reverse()) await handleProjectionScenarioDelete(ctx, { id });
+      await putRaw(PREF, prevAnnotations ?? empty());
+    });
+
+    const revOf = async (scenario?: string): Promise<number> =>
+      Number(TEXT(await handleProjectionAnnotationsList(ctx, { scenario })).match(/rev: (\d+)/)![1]);
+
+    it("reminderSlug strips accents and keeps ids unique", () => {
+      expect(reminderSlug("Declarar IVA: ¡Último día!", new Set())).toBe("declarar-iva-ultimo-dia");
+      expect(reminderSlug("Pagar", new Set(["pagar", "pagar-2"]))).toBe("pagar-3");
+      expect(reminderSlug("???", new Set())).toBe("recordatorio");
+    });
+
+    it("sets, replaces and clears the note", async () => {
+      expect(await revOf()).toBe(0);
+      const set = await handleProjectionNoteSet(ctx, { text: "Primera línea\nSegunda", expected_rev: 0 });
+      expect(set.isError, TEXT(set)).toBeFalsy();
+      expect(TEXT(set)).toContain("Nuevo rev: 1");
+      const list = TEXT(await handleProjectionAnnotationsList(ctx, {}));
+      expect(list).toContain("rev: 1");
+      expect(list).toContain("Primera línea\nSegunda");
+      const clear = await handleProjectionNoteSet(ctx, { text: "", expected_rev: 1 });
+      expect(TEXT(clear)).toContain("Nota borrada");
+      expect(TEXT(await handleProjectionAnnotationsList(ctx, {}))).toContain("(sin nota)");
+      expect((await rawPref(PREF)) as { note: string }).toMatchObject({ rev: 2 });
+    });
+
+    it("upsert generates a unique slug when id is missing, replaces by id and validates", async () => {
+      const a = await handleProjectionReminderUpsert(ctx, { reminder: { text: "Revisar IVA", date: addDays(today, 5) }, expected_rev: 0 });
+      expect(a.isError, TEXT(a)).toBeFalsy();
+      expect(TEXT(a)).toContain('"id": "revisar-iva"');
+      expect(TEXT(a)).toContain('"leadDays": 7');
+      const b = await handleProjectionReminderUpsert(ctx, { reminder: { text: "Revisar IVA", date: addDays(today, 6), leadDays: 2 }, expected_rev: 1 });
+      expect(TEXT(b)).toContain('"id": "revisar-iva-2"');
+      const c = await handleProjectionReminderUpsert(ctx, { reminder: { id: "revisar-iva", text: "Cambiado", date: addDays(today, 9) }, expected_rev: 2 });
+      expect(TEXT(c)).toContain("Cambiado");
+      const list = TEXT(await handleProjectionAnnotationsList(ctx, {}));
+      expect(list).toContain("Recordatorios propios (2)");
+      expect(list).not.toContain('"Revisar IVA",\n    "leadDays": 7');
+      const bad = await handleProjectionReminderUpsert(ctx, { reminder: { text: "x", date: addDays(today, 1), itemId: "y" }, expected_rev: 3 });
+      expect(bad.isError).toBe(true);
+      expect(TEXT(bad)).toContain("Exactly one of");
+      const none = await handleProjectionReminderUpsert(ctx, { reminder: { text: "x" }, expected_rev: 3 });
+      expect(none.isError).toBe(true);
+    });
+
+    it("dismisses (whole and per occurrence) and deletes", async () => {
+      await handleProjectionReminderUpsert(ctx, { reminder: { id: "r-date", text: "Fecha", date: addDays(today, 3) }, expected_rev: 0 });
+      await handleProjectionReminderUpsert(ctx, { reminder: { id: "r-series", text: "Serie", seriesId: "cuotas" }, expected_rev: 1 });
+      const whole = await handleProjectionReminderDismiss(ctx, { id: "r-date", expected_rev: 2 });
+      expect(whole.isError, TEXT(whole)).toBeFalsy();
+      expect(TEXT(whole)).toContain('"dismissed": true');
+      const occ = await handleProjectionReminderDismiss(ctx, { id: "r-series", item_id: "cuota-1", expected_rev: 3 });
+      expect(TEXT(occ)).toContain('"dismissedItemIds"');
+      expect(TEXT(occ)).toContain("cuota-1");
+      const badOcc = await handleProjectionReminderDismiss(ctx, { id: "r-date", item_id: "cuota-1", expected_rev: 4 });
+      expect(badOcc.isError).toBe(true);
+      const missing = await handleProjectionReminderDismiss(ctx, { id: "nope", expected_rev: 4 });
+      expect(missing.isError).toBe(true);
+      expect(TEXT(missing)).toContain('No existe el recordatorio "nope"');
+
+      const del = await handleProjectionReminderDelete(ctx, { id: "r-date", expected_rev: 4 });
+      expect(del.isError, TEXT(del)).toBeFalsy();
+      expect(TEXT(del)).toContain("Nuevo rev: 5");
+      expect(TEXT(await handleProjectionAnnotationsList(ctx, {}))).not.toContain("r-date");
+      expect((await handleProjectionReminderDelete(ctx, { id: "r-date", expected_rev: 5 })).isError).toBe(true);
+    });
+
+    it("refuses a stale rev with the standard conflict message", async () => {
+      await handleProjectionNoteSet(ctx, { text: "uno", expected_rev: 0 });
+      for (const res of [
+        await handleProjectionNoteSet(ctx, { text: "dos", expected_rev: 0 }),
+        await handleProjectionReminderUpsert(ctx, { reminder: { text: "x", date: addDays(today, 1) }, expected_rev: 0 }),
+        await handleProjectionReminderDismiss(ctx, { id: "x", expected_rev: 0 }),
+        await handleProjectionReminderDelete(ctx, { id: "x", expected_rev: 0 }),
+      ]) {
+        expect(res.isError).toBe(true);
+        expect(TEXT(res)).toContain("rev actual 1");
+        expect(TEXT(res)).toContain("projection_annotations_list");
+      }
+      expect(((await rawPref(PREF)) as { note: string }).note).toBe("uno");
+    });
+
+    it("rejects an unknown scenario", async () => {
+      expect((await handleProjectionAnnotationsList(ctx, { scenario: "no-such" })).isError).toBe(true);
+      expect((await handleProjectionNoteSet(ctx, { scenario: "no-such", text: "x", expected_rev: 0 })).isError).toBe(true);
+    });
+
+    it("projection_get shows notes and reminders (markdown and json), omitting the sections when empty", async () => {
+      const r = await rev();
+      await handleProjectionItemsUpsert(ctx, { item: payment({ id: "iva-pay", date: addDays(today, 2), amount: 250, description: "Cuota IVA" }) as Item, expected_rev: r });
+      await handleProjectionItemsUpsert(ctx, { item: payment({ id: "late-pay", date: addDays(today, -3), description: "Pago tardío" }) as Item, expected_rev: r + 1 });
+      const plain = TEXT(await handleProjectionGet(ctx, { detail: "summary", format: "markdown" }));
+      expect(plain).not.toContain("## Notas");
+      expect(plain).not.toContain("## Recordatorios");
+
+      await handleProjectionNoteSet(ctx, { text: "Esperar reembolso", expected_rev: 0 });
+      await handleProjectionReminderUpsert(ctx, { reminder: { id: "r-iva", text: "Pagar IVA", itemId: "iva-pay" }, expected_rev: 1 });
+      await handleProjectionReminderUpsert(ctx, { reminder: { id: "r-late", text: "Pagar tarde", itemId: "late-pay" }, expected_rev: 2 });
+      await handleProjectionReminderUpsert(ctx, { reminder: { id: "r-gone", text: "Item roto", itemId: "no-existe" }, expected_rev: 3 });
+
+      const md = TEXT(await handleProjectionGet(ctx, { detail: "summary", format: "markdown" }));
+      expect(md).toContain("## Notas\n\n**Base**: Esperar reembolso");
+      expect(md).toContain("## Recordatorios");
+      expect(md).toContain("| Fecha | Días | Texto | Item | Importe | Escenario | Id |");
+      expect(md).toMatch(/\| -3 \(vencido\) \| Pagar tarde \| Pago tardío \(late-pay\) \| [\d.]+ \| Base \| r-late \|/);
+      expect(md).toMatch(/\| 2 \| Pagar IVA \| Cuota IVA \(iva-pay\) \| 250\.00 \| Base \| r-iva \|/);
+      expect(md).toContain("reminderItemMissing");
+      expect(md.indexOf("## Notas")).toBeGreaterThan(md.indexOf("Hitos"));
+      expect(md.indexOf("## Recordatorios")).toBeLessThan(md.indexOf("## Mes en curso"));
+
+      const js = JSON.parse(TEXT(await handleProjectionGet(ctx, { detail: "summary", format: "json" })));
+      expect(js.notes).toEqual([{ scopeId: "base", scopeName: "Base", text: "Esperar reembolso" }]);
+      expect(js.reminders.map((x: { reminderId: string }) => x.reminderId)).toEqual(["r-late", "r-iva"]);
+    });
+
+    it("a scenario sees its own plus its origins; Base sees only its own", async () => {
+      const mk = async (name: string, from?: string) => {
+        const res = await handleProjectionScenarioCreate(ctx, { name, from });
+        const id = TEXT(res).match(/Escenario creado: ([a-z0-9-]+) /)![1]!;
+        created.push(id);
+        return id;
+      };
+      const parent = await mk("Anot padre");
+      const child = await mk("Anot hijo", parent);
+
+      await handleProjectionNoteSet(ctx, { text: "nota base", expected_rev: 0 });
+      await handleProjectionReminderUpsert(ctx, { reminder: { id: "rb", text: "Recordar base", date: addDays(today, 1) }, expected_rev: 1 });
+      await handleProjectionNoteSet(ctx, { scenario: parent, text: "nota padre", expected_rev: await revOf(parent) });
+      await handleProjectionNoteSet(ctx, { scenario: child, text: "nota hijo", expected_rev: await revOf(child) });
+      await handleProjectionReminderUpsert(ctx, {
+        scenario: child,
+        reminder: { id: "rc", text: "Recordar hijo", date: addDays(today, 2) },
+        expected_rev: await revOf(child),
+      });
+
+      const childMd = TEXT(await handleProjectionGet(ctx, { scenario: child, detail: "summary", format: "markdown" }));
+      const iBase = childMd.indexOf("**Base**: nota base");
+      const iParent = childMd.indexOf("**Anot padre**: nota padre");
+      const iChild = childMd.indexOf("**Anot hijo**: nota hijo");
+      expect(iBase).toBeGreaterThan(-1);
+      expect(iParent).toBeGreaterThan(iBase);
+      expect(iChild).toBeGreaterThan(iParent);
+      expect(childMd).toMatch(/Recordar base \|.*\| Base \| rb \|/);
+      expect(childMd).toMatch(/Recordar hijo \|.*\| Anot hijo \| rc \|/);
+
+      const baseMd = TEXT(await handleProjectionGet(ctx, { detail: "summary", format: "markdown" }));
+      expect(baseMd).toContain("nota base");
+      expect(baseMd).not.toContain("nota padre");
+      expect(baseMd).not.toContain("nota hijo");
+      expect(baseMd).not.toContain("Recordar hijo");
+      const parentMd = TEXT(await handleProjectionGet(ctx, { scenario: parent, detail: "summary", format: "markdown" }));
+      expect(parentMd).toContain("nota padre");
+      expect(parentMd).not.toContain("nota hijo");
+
+      const cmp = JSON.parse(TEXT(await handleProjectionGet(ctx, { scenario: child, compare: [parent], detail: "summary", format: "json" })));
+      expect(cmp.projection.notes.map((n: { scopeId: string }) => n.scopeId)).toEqual(["base", parent, child]);
+
+      const list = TEXT(await handleProjectionAnnotationsList(ctx, { scenario: child }));
+      expect(list).toContain("Recordatorios propios (1)");
+      expect(list).toContain("### Base (base)");
+      expect(list).toContain("nota padre");
+      expect(list).not.toContain("nota hijo\n\nRecordatorios: (ninguno)");
     });
   });
 });
