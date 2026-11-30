@@ -580,6 +580,7 @@ describe("projection tools", () => {
         patch: {
           historyMonths: 3,
           rangeMode: "max",
+          incomeGraceDays: 9,
           debtLinks: [{ liabilityId: "5", billId: "9" }],
           excludedCategories: ["Impuestos"],
         },
@@ -588,6 +589,7 @@ describe("projection tools", () => {
       const cfg = await readConfig(engine);
       expect(cfg.historyMonths).toBe(3);
       expect(cfg.rangeMode).toBe("max");
+      expect(cfg.incomeGraceDays).toBe(9);
       expect(cfg.debtLinks).toEqual([{ liabilityId: "5", billId: "9" }]);
       expect(cfg.excludedCategories).toEqual(["Impuestos"]);
       expect(cfg.horizonMonths).toBe(12);

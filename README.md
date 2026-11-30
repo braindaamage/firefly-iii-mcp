@@ -471,7 +471,7 @@ Monthly cash-flow projection built on [`firefly-cashflow-engine`](https://github
 | `projection_items_list` | List stored items (`kind`, `status`, `from`, `to`, `series_id`, `category`, `tax_period` filters) with the current `rev` and monthly totals |
 | `projection_items_upsert` | Create or replace one item (payment, income, categoryOverride, billAdjustment) |
 | `projection_items_replace_series` | Replace a whole payment series |
-| `projection_items_mark_paid` | Mark an item as paid linking Firefly journal ids (each must exist); `paid_amount` below the amount makes it partial |
+| `projection_items_mark_paid` | Mark an item as paid linking Firefly journal ids (each must exist); `paid_amount` below the amount makes it partial; on a repeating income it only links deposits (each within ±`incomeGraceDays` of an occurrence marks it received, status unchanged) |
 | `projection_items_delete` | Delete by `id` or by `series_id` |
 | `projection_items_export` | Export the items as `json` or `markdown` |
 | `projection_scenarios_list` | List saved scenarios (id, name, based on, changes, updated) |
@@ -481,7 +481,7 @@ Monthly cash-flow projection built on [`firefly-cashflow-engine`](https://github
 | `projection_scenario_diff` | What a scenario adds, modifies or removes with respect to its origin |
 | `projection_config_update` | Partial update of the configuration (`debtLinks`, `excludedCategories`, `subscriptionOnlyCategories`, `historyMonths`, ...); no `expected_rev` |
 
-A scenario stores only its differences from its origin, so Base changes (paid payments, new items) show in every scenario. `projection_items_list/upsert/replace_series/delete/export` and `projection_get` accept `scenario` (default `base`); for a scenario, `expected_rev` is the scenario rev from `projection_items_list`. `projection_items_mark_paid` is Base only. Needs `firefly-cashflow-engine` v0.11.0.
+A scenario stores only its differences from its origin, so Base changes (paid payments, new items) show in every scenario. `projection_items_list/upsert/replace_series/delete/export` and `projection_get` accept `scenario` (default `base`); for a scenario, `expected_rev` is the scenario rev from `projection_items_list`. `projection_items_mark_paid` is Base only. Needs `firefly-cashflow-engine` v0.17.0.
 
 Writes to the items list use optimistic concurrency: pass the `rev` returned by `projection_items_list` as `expected_rev`. If the list changed meanwhile the tool answers *"La lista cambió (rev actual N). Vuelve a leer con projection_items_list y repite."*. The `projection` category is part of the `full`, `default` (write), `reporting` and `budget` (read) presets.
 
