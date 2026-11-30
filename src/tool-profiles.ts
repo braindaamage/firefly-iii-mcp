@@ -199,6 +199,11 @@ export const TOOL_REGISTRY: Record<string, ToolMeta> = {
   projection_scenario_rename: { category: "projection", level: "write" },
   projection_scenario_delete: { category: "projection", level: "write" },
   projection_config_update: { category: "projection", level: "write" },
+  projection_annotations_list: { category: "projection", level: "read" },
+  projection_note_set: { category: "projection", level: "write" },
+  projection_reminder_upsert: { category: "projection", level: "write" },
+  projection_reminder_dismiss: { category: "projection", level: "write" },
+  projection_reminder_delete: { category: "projection", level: "write" },
 };
 
 // ─── Preset Definitions ───────────────────────────────────────────────────────

@@ -1,10 +1,10 @@
 # firefly-iii-mcp
 
-An [MCP (Model Context Protocol)](https://modelcontextprotocol.io) server for [Firefly III](https://www.firefly-iii.org/), exposing 127 tools across 16 resource categories so AI agents (Claude, Cursor, etc.) can manage your personal finances directly.
+An [MCP (Model Context Protocol)](https://modelcontextprotocol.io) server for [Firefly III](https://www.firefly-iii.org/), exposing 132 tools across 16 resource categories so AI agents (Claude, Cursor, etc.) can manage your personal finances directly.
 
 ## Features
 
-- **127 tools** covering every major Firefly III resource
+- **132 tools** covering every major Firefly III resource
 - **Dual transport**: stdio (Claude Desktop) and Streamable HTTP (remote / multi-client)
 - **Docker-first**: single-image deployment, no external dependencies beyond Firefly III
 - **Full Firefly III v6 support**: piggy-bank v6 API, recurrences v6, exchange rates v6
@@ -48,7 +48,7 @@ All configuration is via environment variables.
 | `FIREFLY_API_TIMEOUT` | No | `30000` | Firefly III API request timeout in milliseconds |
 | `MAX_PAGE_FETCH` | No | `10` | Maximum pages to auto-fetch when listing resources |
 | `LOG_LEVEL` | No | `info` | Log verbosity: `debug`, `info`, `warn`, `error` |
-| `FIREFLY_TOOL_PROFILE` | No | `default` | Tool profile controlling which of the 127 tools are exposed. See [Tool Profiles](#tool-profiles) |
+| `FIREFLY_TOOL_PROFILE` | No | `default` | Tool profile controlling which of the 132 tools are exposed. See [Tool Profiles](#tool-profiles) |
 
 Create a `.env` file for local development:
 
@@ -79,7 +79,7 @@ Add to your `claude_desktop_config.json`:
 }
 ```
 
-Restart Claude Desktop. The 127 Firefly III tools will be available in every conversation.
+Restart Claude Desktop. The 132 Firefly III tools will be available in every conversation.
 
 ### Claude Desktop — remote HTTP transport
 
@@ -199,7 +199,7 @@ The `FIREFLY_TOOL_PROFILE` environment variable controls which tools are exposed
 | `budget` | 44 | Budget tracking and management |
 | `automation` | 39 | Configuring rules and recurring transactions |
 | `admin` | 32 | System administration: accounts, currencies, attachments |
-| `full` | 127 | Unrestricted access to all tools |
+| `full` | 132 | Unrestricted access to all tools |
 
 ### The 16 categories
 
@@ -222,7 +222,7 @@ Each category supports two access levels: read-only (default) and `write` (inclu
 | `autocomplete` | 9 autocomplete tools | *(read-only)* | 9 |
 | `reports` | 15 report and chart tools | *(read-only)* | 15 |
 | `attachments` | list, get, download | create, update, delete, upload | 7 |
-| `projection` | get, items_list, items_export, scenarios_list, scenario_diff | items_upsert, items_replace_series, items_mark_paid, items_delete, config_update, scenario_create, scenario_rename, scenario_delete | 13 |
+| `projection` | get, items_list, items_export, scenarios_list, scenario_diff, annotations_list | items_upsert, items_replace_series, items_mark_paid, items_delete, config_update, scenario_create, scenario_rename, scenario_delete, note_set, reminder_upsert, reminder_dismiss, reminder_delete | 18 |
 
 ### Composition
 
@@ -461,13 +461,13 @@ Bill notes:
 | `attachments_upload` | Upload file content for an attachment (base64) |
 | `attachments_download` | Download attachment content (returns base64) |
 
-### Cash-flow projection (13 tools)
+### Cash-flow projection (18 tools)
 
 Monthly cash-flow projection built on [`firefly-cashflow-engine`](https://github.com/braindaamage/firefly-cashflow-engine) (installed from its `v0.1.1` tag). It combines the Firefly history (variable spending by category), active bills, planned payments, expected income and the current balance of your asset accounts. Planned items and the projection configuration are stored as Firefly user preferences (`costExplorer.projectionItems`, `costExplorer.cashflow`), so they are shared with other consumers of the engine. The MCP only validates parameters, calls the engine and formats the output; `today` is the local date according to `TZ`.
 
 | Tool | Description |
 |---|---|
-| `projection_get` | Compute the projection. `months` (1-60), `detail` (`summary`/`full`), `range_mode` (`min`/`mid`/`max`), `format` (`markdown`/`json`). With `scenario_items` it computes a what-if and **saves nothing**. `scenario` computes on a saved scenario; `compare` (scenario ids) appends a comparison against Base |
+| `projection_get` | Compute the projection. `months` (1-60), `detail` (`summary`/`full`), `range_mode` (`min`/`mid`/`max`), `format` (`markdown`/`json`). With `scenario_items` it computes a what-if and **saves nothing**. `scenario` computes on a saved scenario; `compare` (scenario ids) appends a comparison against Base. The output includes the **Notas** and **Recordatorios** of the scope and its origins |
 | `projection_items_list` | List stored items (`kind`, `status`, `from`, `to`, `series_id`, `category`, `tax_period` filters) with the current `rev` and monthly totals |
 | `projection_items_upsert` | Create or replace one item (payment, income, categoryOverride, billAdjustment) |
 | `projection_items_replace_series` | Replace a whole payment series |
@@ -479,11 +479,20 @@ Monthly cash-flow projection built on [`firefly-cashflow-engine`](https://github
 | `projection_scenario_rename` | Rename a scenario |
 | `projection_scenario_delete` | Delete a scenario (refused while another is based on it) |
 | `projection_scenario_diff` | What a scenario adds, modifies or removes with respect to its origin |
+| `projection_annotations_list` | Notes and reminders of a scope (`scenario`, default `base`): its own document (`rev`, note, reminders) plus what it inherits from its origins |
+| `projection_note_set` | Set the note of a scope (empty text deletes it) |
+| `projection_reminder_upsert` | Create or replace a reminder (`date`, `itemId` or `seriesId`; `leadDays` default 7); without `id` a unique slug is generated from the text |
+| `projection_reminder_dismiss` | Dismiss a reminder, or one occurrence of a series reminder with `item_id` |
+| `projection_reminder_delete` | Delete a reminder |
 | `projection_config_update` | Partial update of the configuration (`debtLinks`, `excludedCategories`, `subscriptionOnlyCategories`, `historyMonths`, ...); no `expected_rev` |
 
-A scenario stores only its differences from its origin, so Base changes (paid payments, new items) show in every scenario. `projection_items_list/upsert/replace_series/delete/export` and `projection_get` accept `scenario` (default `base`); for a scenario, `expected_rev` is the scenario rev from `projection_items_list`. `projection_items_mark_paid` is Base only. Needs `firefly-cashflow-engine` v0.17.0.
+A scenario stores only its differences from its origin, so Base changes (paid payments, new items) show in every scenario. `projection_items_list/upsert/replace_series/delete/export` and `projection_get` accept `scenario` (default `base`); for a scenario, `expected_rev` is the scenario rev from `projection_items_list`. `projection_items_mark_paid` is Base only. Needs `firefly-cashflow-engine` v0.18.0.
 
-Writes to the items list use optimistic concurrency: pass the `rev` returned by `projection_items_list` as `expected_rev`. If the list changed meanwhile the tool answers *"La lista cambió (rev actual N). Vuelve a leer con projection_items_list y repite."*. The `projection` category is part of the `full`, `default` (write), `reporting` and `budget` (read) presets.
+Writes to the items list use optimistic concurrency: pass the `rev` returned by `projection_items_list` as `expected_rev`. If the list changed meanwhile the tool answers *"La lista cambió (rev actual N). Vuelve a leer con projection_items_list y repite."*
+
+Notes and reminders live per scope (Base or a scenario, preference `costExplorer.annotations.<scope>`) with their own optimistic `rev`: pass the one from `projection_annotations_list` as `expected_rev` to `projection_note_set` and `projection_reminder_*`. A scenario sees its own plus those of its chain of origins (Base included when it descends from Base); Base sees only its own. A reminder with `itemId` takes that payment's date and closes when it is paid, `seriesId` creates one per unpaid payment, `leadDays` are the days of notice and one with `date` closes once the date has passed. `projection_get` shows them (**Notas**, **Recordatorios**: negative days = overdue) with the scenario they come from.
+
+The `projection` category is part of the `full`, `default` (write), `reporting` and `budget` (read) presets.
 
 ## Development
 
