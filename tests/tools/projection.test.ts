@@ -1001,8 +1001,11 @@ describe("projection tools", () => {
       });
 
       it("a section without groups renders as before (no member rows, no marks)", async () => {
+        // Sin depender de los datos del Firefly local (que puede tener presupuestos): se quitan los grupos del resultado.
         await seedForGet();
-        const md = TEXT(await handleProjectionGet(ctx, { months: 3, detail: "full", format: "markdown" }));
+        const result = JSON.parse(TEXT(await handleProjectionGet(ctx, { months: 3, format: "json" }))) as ProjectionResult;
+        result.variable.rows = result.variable.rows.filter((r) => (r as Row & { kind?: string }).kind !== "budgetGroup");
+        const md = formatProjectionMarkdown(result, "full");
         const table = md.slice(md.indexOf("### Gasto variable por categoría"), md.indexOf("### Suscripciones"));
         expect(table).not.toContain("(presupuesto");
         expect(table).not.toContain("↳");
