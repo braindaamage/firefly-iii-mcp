@@ -970,6 +970,36 @@ describe("projection tools", () => {
         expect(row.children?.map((c) => c.label)).toEqual(["Camisetas", "Zapatos"]);
       });
 
+      it("renders a group without members and an override group without budgets loaded (budget-name id, empty budget.id)", async () => {
+        const base = await withGroup(null);
+        const n = base.months.length;
+        const bare = (id: string, label: string, budgetId: string, plan: number, actual: number | undefined, children?: Row[]): Row => ({
+          id,
+          label,
+          kind: "budgetGroup",
+          budget: { id: budgetId, name: label, autoType: null, rollover: null },
+          values: Array<number>(n).fill(plan),
+          cells: Array<null>(n).fill(null),
+          plan,
+          ...(actual === undefined ? {} : { actual }),
+          ...(children ? { children } : {}),
+        });
+        const result: ProjectionResult = {
+          ...base,
+          variable: {
+            ...base.variable,
+            rows: [bare("budget:9", "Viajes", "9", 0, 85), bare("budget:10", "Ocio", "10", 40, 5, []), bare("budget-name:Cenas", "Cenas", "", 60, undefined)],
+          },
+        };
+        const md = formatProjectionMarkdown(result, "full");
+        const table = md.slice(md.indexOf("### Gasto variable por categoría"));
+        expect(table).toMatch(/\| Viajes \(presupuesto\) \| 0\.00 \| 85\.00! \|/);
+        expect(table).toMatch(/\| Ocio \(presupuesto\) \| 40\.00 \| 5\.00 \|/);
+        expect(table).toMatch(/\| Cenas \(presupuesto\) \| 60\.00 \| {2}\|/);
+        expect(table).not.toContain("↳");
+        expect(table).not.toContain("undefined");
+      });
+
       it("a section without groups renders as before (no member rows, no marks)", async () => {
         await seedForGet();
         const md = TEXT(await handleProjectionGet(ctx, { months: 3, detail: "full", format: "markdown" }));
@@ -988,6 +1018,9 @@ describe("projection tools", () => {
           { code: "memberOverrideIgnored", itemId: "ov-1", category: "Zapatos", budget: "Ropa", message: "en" },
           { code: "budgetsUnavailable", message: "en" },
           { code: "unknownBudget", itemId: "ov-2", budget: "Nada", message: "en" },
+          { code: "memberAmbiguous", category: "Ropa", budget: "Compras", count: 1, total: 7, message: "en" },
+          { code: "memberByVotesOnly", category: "Zapatos", budget: "Ropa", message: "en" },
+          { code: "inactiveBudget", month: "2026-12", category: "Ocio", budget: "Viejo", count: 3, message: "en" },
         ] as ProjectionResult["warnings"];
         const md = formatProjectionMarkdown({ ...base, warnings }, "summary");
         expect(md).not.toMatch(/: en$/m);
@@ -998,6 +1031,9 @@ describe("projection tools", () => {
         expect(md).toContain("[memberOverrideIgnored] (ov-1): el ajuste ov-1 sobre la categoría Zapatos se ignora porque pertenece al presupuesto Ropa");
         expect(md).toContain("no se pudieron cargar los presupuestos");
         expect(md).toContain("[unknownBudget] (ov-2): el ajuste ov-2 nombra el presupuesto Nada, que no es un presupuesto activo de Firefly");
+        expect(md).toContain("Ropa: 1 de 7 movimientos con Compras; no se agrupa");
+        expect(md).toContain("Zapatos entró en el grupo Ropa solo por sus movimientos");
+        expect(md).toContain("3 movimiento(s) de Ocio este mes llevan el presupuesto Viejo, que no es un presupuesto activo");
         expect(warningText({ code: "negativeBalance", message: "keep me" } as ProjectionResult["warnings"][number])).toBe("keep me");
       });
     });

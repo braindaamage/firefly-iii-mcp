@@ -749,6 +749,12 @@ export function warningText(w: Warning): string {
       return `${w.count ?? "?"} movimiento(s) de ${c} este mes llevan el presupuesto ${b}: se cuentan allí`;
     case "memberOverrideIgnored":
       return `el ajuste${item} sobre la categoría ${c} se ignora porque pertenece al presupuesto ${b}: sobrescribe el presupuesto con \`budget\``;
+    case "memberAmbiguous":
+      return `${c}: ${w.count ?? "?"} de ${w.total ?? "?"} movimientos con ${b}; no se agrupa`;
+    case "memberByVotesOnly":
+      return `${c} entró en el grupo ${b} solo por sus movimientos, sin regla set_budget ni entrada en budgetGroups que lo respalde: ya no se proyecta por separado`;
+    case "inactiveBudget":
+      return `${w.count ?? "?"} movimiento(s) de ${c} este mes llevan el presupuesto ${b}, que no es un presupuesto activo de Firefly (inactivo o borrado): se cuentan en su grupo o en la categoría`;
     case "budgetsUnavailable":
       return "no se pudieron cargar los presupuestos, sus límites o las reglas de Firefly: el gasto variable se proyecta solo por categoría";
     case "unknownBudget":
