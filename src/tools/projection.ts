@@ -48,6 +48,7 @@ import type {
   ScenarioIndex,
   Row,
   Section,
+  Warning,
 } from "firefly-cashflow-engine";
 
 // ─── Context ──────────────────────────────────────────────────────────────────
@@ -151,7 +152,7 @@ export const ProjectionItemsListSchema = z.object({
 export const ProjectionItemsUpsertSchema = z.object({
   scenario: ScenarioParam,
   item: ItemSchema.describe(
-    "Item to create or replace (matched by id). kind: payment | income | categoryOverride | billAdjustment | cardInstallments. cardInstallments = ONE item per deferred card purchase (cuotas): {cardAccountId, description, firstMonth (YYYY-MM, payment month of the FIRST PENDING installment), count (pending installments), amount (principal per installment, card currency), fee? (one-off fee; if omitted it is computed from the card's accounts.cards[].installmentFees by count and operation), feeAlreadyCharged? (true for purchases already in progress: the fee was charged before), operation? purchase|cash}. It is not counted in the monthly totals of items_list. categoryOverride replaces the automatic average of a category from `from` to `to` (YYYY-MM, inclusive); WITHOUT `to` it applies ONLY to the `from` month (for \"from then on\" use a far month such as 2030-12). billAdjustment, categoryOverride and repeating income accept `schedule`: amounts by month range inside one item ({from, to?, amount, range? only billAdjustment}); uncovered months use `amount`. categoryOverride and billAdjustment accept optional `accountId` (asset account the flow is paid from, for the balance by account). repeating income accepts `repeat.day: \"lastBusinessDay\"` (each occurrence falls on the last business day of its month: Mon-Fri, minus the config `holidays`). billAdjustment amounts may be 0 (no charge); `extendsBill: true` + `until` projects the bill's cadence inside the adjustment window even after the bill's end_date"
+    "Item to create or replace (matched by id). kind: payment | income | categoryOverride | billAdjustment | cardInstallments. cardInstallments = ONE item per deferred card purchase (cuotas): {cardAccountId, description, firstMonth (YYYY-MM, payment month of the FIRST PENDING installment), count (pending installments), amount (principal per installment, card currency), fee? (one-off fee; if omitted it is computed from the card's accounts.cards[].installmentFees by count and operation), feeAlreadyCharged? (true for purchases already in progress: the fee was charged before), operation? purchase|cash}. It is not counted in the monthly totals of items_list. categoryOverride replaces the automatic average of a category from `from` to `to` (YYYY-MM, inclusive); WITHOUT `to` it applies ONLY to the `from` month (for \"from then on\" use a far month such as 2030-12). Instead of `category`, a categoryOverride may carry `budget` (exactly one of the two): the NAME of a Firefly budget, to overwrite that budget's plan (its limit or auto-budget amount; the budget group of variable spending) in Base or in a scenario, with the same from/to/schedule/accountId/accountSplits. Use `budget` when the category belongs to a Firefly budget: an override on a member category is IGNORED (warning memberOverrideIgnored), and a `budget` that is not an active Firefly budget is ignored too (warning unknownBudget). billAdjustment, categoryOverride and repeating income accept `schedule`: amounts by month range inside one item ({from, to?, amount, range? only billAdjustment}); uncovered months use `amount`. categoryOverride and billAdjustment accept optional `accountId` (asset account the flow is paid from, for the balance by account). repeating income accepts `repeat.day: \"lastBusinessDay\"` (each occurrence falls on the last business day of its month: Mon-Fri, minus the config `holidays`). billAdjustment amounts may be 0 (no charge); `extendsBill: true` + `until` projects the bill's cadence inside the adjustment window even after the bill's end_date"
   ),
   expected_rev: ExpectedRev,
 });
@@ -234,7 +235,7 @@ export const ProjectionConfigPatchSchema = CashflowConfigSchema.omit({ version: 
 
 export const ProjectionConfigUpdateSchema = z.object({
   patch: ProjectionConfigPatchSchema.describe(
-    "Subset of the configuration: horizonMonths, historyMonths, excludedCategories, subscriptionOnlyCategories, excludedAccountIds, holidays [YYYY-MM-DD non-business days for repeat.day lastBusinessDay], debtLinks [{liabilityId, billId}], fxOverrides {CODE: factor to primary currency}, rangeMode, incomeGraceDays [0-31, default 5: days an overdue unreceived occurrence of a repeating income still counts as pending; 0 = none], accounts {incomeAccountId, fundAccountId, cards:[{accountId, cutDay, payDay, fromAccountId, rule statement|fixed, fixedAmount, paymentOverrides:[{month, amount}], installmentFees?:{purchase?:[{count, pct, minFee?}], cash?:[...]} (fee schedule for installment purchases/cash advances, used by cardInstallments items without explicit fee)}], defaultAccountId, nonSpendingAccountIds [asset ids the inference never picks], categoryAccounts {category: accountId}, billAccounts {billId: accountId}, fundedVia {accountId: fund or income account id} (real route: that account is always funded from that source; the income account first funds the others, sends its residual to the fund, then the fund funds these)}. Money between own accounts follows one automatic policy: on each salary day every account with payments receives what it needs until the next salary (from the income account, then the fund), the income account keeps its own payments, the rest goes to the fund; removed options are ignored. Top-level arrays/objects replace the stored value; accounts is merged by key: send only the keys you change; each key replaces its stored value; null removes the key"
+    "Subset of the configuration: horizonMonths, historyMonths, excludedCategories, subscriptionOnlyCategories, excludedAccountIds, holidays [YYYY-MM-DD non-business days for repeat.day lastBusinessDay], debtLinks [{liabilityId, billId}], fxOverrides {CODE: factor to primary currency}, rangeMode, incomeGraceDays [0-31, default 5: days an overdue unreceived occurrence of a repeating income still counts as pending; 0 = none], budgetGroups {\"<Firefly budget name>\": [\"<category>\", …]} (manual fallback of which categories belong to each budget group of variable spending; only used for categories whose budget cannot be deduced from Firefly: majority of their transactions with a budget, then active rules with set_budget and category_is; replaces the stored value), accounts {incomeAccountId, fundAccountId, cards:[{accountId, cutDay, payDay, fromAccountId, rule statement|fixed, fixedAmount, paymentOverrides:[{month, amount}], installmentFees?:{purchase?:[{count, pct, minFee?}], cash?:[...]} (fee schedule for installment purchases/cash advances, used by cardInstallments items without explicit fee)}], defaultAccountId, nonSpendingAccountIds [asset ids the inference never picks], categoryAccounts {category: accountId}, billAccounts {billId: accountId}, fundedVia {accountId: fund or income account id} (real route: that account is always funded from that source; the income account first funds the others, sends its residual to the fund, then the fund funds these)}. Money between own accounts follows one automatic policy: on each salary day every account with payments receives what it needs until the next salary (from the income account, then the fund), the income account keeps its own payments, the rest goes to the fund; removed options are ignored. Top-level arrays/objects replace the stored value; accounts is merged by key: send only the keys you change; each key replaces its stored value; null removes the key"
   ),
 });
 
@@ -424,7 +425,7 @@ function itemLabel(item: Item): string {
     case "income":
       return item.description;
     case "categoryOverride":
-      return `${item.category}${item.description ? ` · ${item.description}` : ""}`;
+      return `${item.budget !== undefined ? `presupuesto ${item.budget}` : item.category}${item.description ? ` · ${item.description}` : ""}`;
     case "billAdjustment":
       return `suscripción ${item.billId}${item.description ? ` · ${item.description}` : ""}${item.extendsBill ? " (extiende la suscripción)" : ""}`;
     case "cardInstallments":
@@ -585,6 +586,13 @@ function planActualCells(plan: number | undefined, actual: number | undefined, d
   return [plan === undefined ? "" : fmt(plan, dp), actual === undefined ? "" : `${fmt(actual, dp)}${over ? "!" : ""}`];
 }
 
+/** Label of a section row: a budget group is marked and notes its rollover (already included in its plan). */
+function groupLabel(row: Row, dp: number): string {
+  if (row.kind !== "budgetGroup") return row.label;
+  const rollover = row.budget?.rollover;
+  return `${row.label} (presupuesto${rollover ? `; incluye ${fmt(rollover, dp)} de rollover` : ""})`;
+}
+
 function sectionTable(
   title: string,
   section: Section,
@@ -594,11 +602,21 @@ function sectionTable(
   currentMonth: string
 ): string {
   if (section.rows.length === 0) return `### ${title}\n\n(sin filas)`;
-  const rows: { label: string; cell: (i: number) => string; lead?: string[] }[] = section.rows.map((r) => ({
-    label: r.label,
-    cell: (i: number) => rowCell(r, i, dp),
-    lead: planActualCells(r.plan, r.actual, dp, outflow),
-  }));
+  const rows: { label: string; cell: (i: number) => string; lead?: string[] }[] = section.rows.flatMap((r) => {
+    const main = {
+      label: groupLabel(r, dp),
+      cell: (i: number) => rowCell(r, i, dp),
+      lead: planActualCells(r.plan, r.actual, dp, outflow),
+    };
+    if (r.kind !== "budgetGroup" || !r.children?.length) return [main];
+    // Member categories of a budget group: informational only (real of the current month), never part of the Total row.
+    const subs = r.children.map((c) => ({
+      label: `↳ ${c.label}`,
+      cell: () => "",
+      lead: ["", c.actual === undefined ? "" : fmt(c.actual, dp)],
+    }));
+    return [main, ...subs];
+  });
   rows.push({
     label: "**Total**",
     cell: (i) => `**${fmt(section.total[i] ?? 0, dp)}**`,
@@ -713,6 +731,37 @@ function accountBalancesSection(result: ProjectionResult, months: string[], dp: 
     );
   }
   return out.join("\n\n");
+}
+
+/** Spanish text of the budget warnings (engine 0.19.0); any other warning keeps the engine's message. */
+export function warningText(w: Warning): string {
+  const b = w.budget ?? "?";
+  const c = w.category ?? "?";
+  const item = w.itemId ? ` ${w.itemId}` : "";
+  switch (w.code) {
+    case "budgetWithoutLimit":
+      return `el presupuesto ${b} no tiene límite ni auto-presupuesto mensual${w.month ? ` en ${w.month}` : ""}: su plan es 0`;
+    case "budgetPeriodUnsupported":
+      return `el presupuesto ${b} tiene un auto-presupuesto que no es mensual: solo se admite el mensual, se trata como si no lo tuviera`;
+    case "memberWithoutBudget":
+      return `${w.count ?? "?"} movimiento(s) de ${c} este mes no tienen presupuesto: se cuentan en ${b}`;
+    case "memberOtherBudget":
+      return `${w.count ?? "?"} movimiento(s) de ${c} este mes llevan el presupuesto ${b}: se cuentan allí`;
+    case "memberOverrideIgnored":
+      return `el ajuste${item} sobre la categoría ${c} se ignora porque pertenece al presupuesto ${b}: sobrescribe el presupuesto con \`budget\``;
+    case "memberAmbiguous":
+      return `${c}: ${w.count ?? "?"} de ${w.total ?? "?"} movimientos con ${b}; no se agrupa`;
+    case "memberByVotesOnly":
+      return `${c} entró en el grupo ${b} solo por sus movimientos, sin regla set_budget ni entrada en budgetGroups que lo respalde: ya no se proyecta por separado`;
+    case "inactiveBudget":
+      return `${w.count ?? "?"} movimiento(s) de ${c} este mes llevan el presupuesto ${b}, que no es un presupuesto activo de Firefly (inactivo o borrado): se cuentan en su grupo o en la categoría`;
+    case "budgetsUnavailable":
+      return "no se pudieron cargar los presupuestos, sus límites o las reglas de Firefly: el gasto variable se proyecta solo por categoría";
+    case "unknownBudget":
+      return `el ajuste${item} nombra el presupuesto ${b}, que no es un presupuesto activo de Firefly: se ignora`;
+    default:
+      return w.message;
+  }
 }
 
 function milestonesSection(result: ProjectionResult, dp: number): string {
@@ -865,7 +914,7 @@ export function formatProjectionMarkdown(
       result.warnings
         .map(
           (w) =>
-            `- [${w.code}]${w.month ? ` ${w.month}` : ""}${w.itemId ? ` (${w.itemId})` : ""}: ${w.message}`
+            `- [${w.code}]${w.month ? ` ${w.month}` : ""}${w.itemId ? ` (${w.itemId})` : ""}: ${warningText(w)}`
         )
         .join("\n")
     );

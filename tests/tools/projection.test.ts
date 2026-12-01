@@ -14,6 +14,7 @@ import { FireflyClient } from "../../src/client/firefly-client.js";
 import {
   handleProjectionGet,
   formatProjectionMarkdown,
+  warningText,
   handleProjectionItemsList,
   handleProjectionItemsUpsert,
   handleProjectionItemsReplaceSeries,
@@ -210,6 +211,44 @@ describe("projection tools", () => {
 
     it("schema rejects an invalid slug id", () => {
       expect(ProjectionItemsUpsertSchema.safeParse({ item: payment({ id: "Bad Id" }), expected_rev: 0 }).success).toBe(false);
+    });
+
+    describe("categoryOverride by budget (engine 0.19.0)", () => {
+      const override = (over: Record<string, unknown>) => ({
+        id: "ov-ropa",
+        kind: "categoryOverride",
+        status: "fixed",
+        from: "2026-12",
+        amount: 150,
+        currency: "EUR",
+        ...over,
+      });
+      const parse = (item: unknown) => ProjectionItemsUpsertSchema.safeParse({ item, expected_rev: 0 });
+
+      it("schema accepts `budget` instead of `category`", () => {
+        expect(parse(override({ budget: "Ropa" })).success).toBe(true);
+        expect(parse(override({ category: "Ropa" })).success).toBe(true);
+      });
+
+      it("schema rejects `category` and `budget` together, or neither", () => {
+        expect(parse(override({ category: "Ropa", budget: "Ropa" })).success).toBe(false);
+        expect(parse(override({})).success).toBe(false);
+      });
+
+      it("stores the budget override, lists it and exports it", async () => {
+        const res = await handleProjectionItemsUpsert(ctx, { item: override({ budget: "Ropa" }) as Item, expected_rev: await rev() });
+        expect(res.isError, TEXT(res)).toBeFalsy();
+        const list = TEXT(await handleProjectionItemsList(ctx, {}));
+        expect(list).toContain("presupuesto Ropa");
+        expect(list).not.toContain("undefined");
+        expect(TEXT(await handleProjectionItemsExport(ctx, { format: "markdown" }))).toContain("Presupuesto Ropa");
+      });
+
+      it("config patch accepts budgetGroups and persists it", async () => {
+        const res = await handleProjectionConfigUpdate(ctx, { patch: { budgetGroups: { Ropa: ["Zapatos", "Camisetas"] } } });
+        expect(res.isError, TEXT(res)).toBeFalsy();
+        expect((await readConfig(engine)).budgetGroups).toEqual({ Ropa: ["Zapatos", "Camisetas"] });
+      });
     });
   });
 
@@ -875,6 +914,131 @@ describe("projection tools", () => {
       const summary = formatProjectionMarkdown(synthetic, "summary");
       expect(summary).not.toContain("por categoría");
       expect(summary).not.toContain("Compra sintetica");
+    });
+
+    describe("budget groups (engine 0.19.0)", () => {
+      /** Synthetic result: the variable section holds one budget group with two member categories and one plain row. */
+      async function withGroup(rollover: number | null): Promise<ProjectionResult> {
+        await seedForGet();
+        const result = JSON.parse(TEXT(await handleProjectionGet(ctx, { months: 3, format: "json" }))) as ProjectionResult;
+        const n = result.months.length;
+        const zeros = () => Array<number>(n).fill(0);
+        const child = (label: string, actual: number): Row => ({
+          id: `budget:7:${label}`,
+          label,
+          values: zeros(),
+          cells: Array<null>(n).fill(null),
+          plan: 0,
+          actual,
+        });
+        const group: Row = {
+          id: "budget:7",
+          label: "Ropa",
+          kind: "budgetGroup",
+          budget: { id: "7", name: "Ropa", autoType: "reset", rollover },
+          values: [30, 200, 200, 200].slice(0, n),
+          cells: Array<null>(n).fill(null),
+          plan: 218.05,
+          actual: 188.05,
+          children: [child("Camisetas", 120.5), child("Zapatos", 67.55)],
+        };
+        return { ...result, variable: { ...result.variable, rows: [group], planTotal: 218.05, actualTotal: 188.05 } };
+      }
+
+      it("shows the group with plan/real/pending and its members indented below, without plan", async () => {
+        const md = formatProjectionMarkdown(await withGroup(null), "full");
+        const table = md.slice(md.indexOf("### Gasto variable por categoría"));
+        const lines = table.split("\n");
+        const g = lines.findIndex((l) => l.startsWith("| Ropa (presupuesto)"));
+        expect(g).toBeGreaterThan(0);
+        expect(lines[g]).toMatch(/^\| Ropa \(presupuesto\) \| 218\.05 \| 188\.05 \| 30\.00 \|/);
+        expect(lines[g + 1]).toMatch(/^\| ↳ Camisetas \| {2}\| 120\.50 \|/);
+        expect(lines[g + 2]).toMatch(/^\| ↳ Zapatos \| {2}\| 67\.55 \|/);
+        expect(lines[g]).not.toContain("rollover");
+      });
+
+      it("notes the rollover in the group row only when it is not 0", async () => {
+        expect(formatProjectionMarkdown(await withGroup(18.05), "full")).toContain("| Ropa (presupuesto; incluye 18.05 de rollover) |");
+        expect(formatProjectionMarkdown(await withGroup(0), "full")).not.toContain("rollover");
+      });
+
+      it("keeps kind, budget and children as they come in format json", async () => {
+        const result = await withGroup(18.05);
+        const row = (JSON.parse(JSON.stringify(result)) as ProjectionResult).variable.rows[0]!;
+        expect(row.kind).toBe("budgetGroup");
+        expect(row.budget).toEqual({ id: "7", name: "Ropa", autoType: "reset", rollover: 18.05 });
+        expect(row.children?.map((c) => c.label)).toEqual(["Camisetas", "Zapatos"]);
+      });
+
+      it("renders a group without members and an override group without budgets loaded (budget-name id, empty budget.id)", async () => {
+        const base = await withGroup(null);
+        const n = base.months.length;
+        const bare = (id: string, label: string, budgetId: string, plan: number, actual: number | undefined, children?: Row[]): Row => ({
+          id,
+          label,
+          kind: "budgetGroup",
+          budget: { id: budgetId, name: label, autoType: null, rollover: null },
+          values: Array<number>(n).fill(plan),
+          cells: Array<null>(n).fill(null),
+          plan,
+          ...(actual === undefined ? {} : { actual }),
+          ...(children ? { children } : {}),
+        });
+        const result: ProjectionResult = {
+          ...base,
+          variable: {
+            ...base.variable,
+            rows: [bare("budget:9", "Viajes", "9", 0, 85), bare("budget:10", "Ocio", "10", 40, 5, []), bare("budget-name:Cenas", "Cenas", "", 60, undefined)],
+          },
+        };
+        const md = formatProjectionMarkdown(result, "full");
+        const table = md.slice(md.indexOf("### Gasto variable por categoría"));
+        expect(table).toMatch(/\| Viajes \(presupuesto\) \| 0\.00 \| 85\.00! \|/);
+        expect(table).toMatch(/\| Ocio \(presupuesto\) \| 40\.00 \| 5\.00 \|/);
+        expect(table).toMatch(/\| Cenas \(presupuesto\) \| 60\.00 \| {2}\|/);
+        expect(table).not.toContain("↳");
+        expect(table).not.toContain("undefined");
+      });
+
+      it("a section without groups renders as before (no member rows, no marks)", async () => {
+        // Sin depender de los datos del Firefly local (que puede tener presupuestos): se quitan los grupos del resultado.
+        await seedForGet();
+        const result = JSON.parse(TEXT(await handleProjectionGet(ctx, { months: 3, format: "json" }))) as ProjectionResult;
+        result.variable.rows = result.variable.rows.filter((r) => (r as Row & { kind?: string }).kind !== "budgetGroup");
+        const md = formatProjectionMarkdown(result, "full");
+        const table = md.slice(md.indexOf("### Gasto variable por categoría"), md.indexOf("### Suscripciones"));
+        expect(table).not.toContain("(presupuesto");
+        expect(table).not.toContain("↳");
+      });
+
+      it("renders the new warnings in Spanish", async () => {
+        const base = await withGroup(null);
+        const warnings = [
+          { code: "budgetWithoutLimit", month: "2026-12", budget: "Ropa", message: "en" },
+          { code: "budgetPeriodUnsupported", budget: "Ropa", message: "en" },
+          { code: "memberWithoutBudget", month: "2026-12", category: "Zapatos", budget: "Ropa", count: 2, message: "en" },
+          { code: "memberOtherBudget", month: "2026-12", category: "Zapatos", budget: "Ropa", count: 1, message: "en" },
+          { code: "memberOverrideIgnored", itemId: "ov-1", category: "Zapatos", budget: "Ropa", message: "en" },
+          { code: "budgetsUnavailable", message: "en" },
+          { code: "unknownBudget", itemId: "ov-2", budget: "Nada", message: "en" },
+          { code: "memberAmbiguous", category: "Ropa", budget: "Compras", count: 1, total: 7, message: "en" },
+          { code: "memberByVotesOnly", category: "Zapatos", budget: "Ropa", message: "en" },
+          { code: "inactiveBudget", month: "2026-12", category: "Ocio", budget: "Viejo", count: 3, message: "en" },
+        ] as ProjectionResult["warnings"];
+        const md = formatProjectionMarkdown({ ...base, warnings }, "summary");
+        expect(md).not.toMatch(/: en$/m);
+        expect(md).toContain("[budgetWithoutLimit] 2026-12: el presupuesto Ropa no tiene límite ni auto-presupuesto mensual en 2026-12: su plan es 0");
+        expect(md).toContain("el presupuesto Ropa tiene un auto-presupuesto que no es mensual");
+        expect(md).toContain("2 movimiento(s) de Zapatos este mes no tienen presupuesto: se cuentan en Ropa");
+        expect(md).toContain("1 movimiento(s) de Zapatos este mes llevan el presupuesto Ropa: se cuentan allí");
+        expect(md).toContain("[memberOverrideIgnored] (ov-1): el ajuste ov-1 sobre la categoría Zapatos se ignora porque pertenece al presupuesto Ropa");
+        expect(md).toContain("no se pudieron cargar los presupuestos");
+        expect(md).toContain("[unknownBudget] (ov-2): el ajuste ov-2 nombra el presupuesto Nada, que no es un presupuesto activo de Firefly");
+        expect(md).toContain("Ropa: 1 de 7 movimientos con Compras; no se agrupa");
+        expect(md).toContain("Zapatos entró en el grupo Ropa solo por sus movimientos");
+        expect(md).toContain("3 movimiento(s) de Ocio este mes llevan el presupuesto Viejo, que no es un presupuesto activo");
+        expect(warningText({ code: "negativeBalance", message: "keep me" } as ProjectionResult["warnings"][number])).toBe("keep me");
+      });
     });
 
     it("renders the balance-by-account section in summary and full", async () => {
