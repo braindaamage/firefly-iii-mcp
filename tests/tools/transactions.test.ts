@@ -9,7 +9,7 @@ import {
   handleTransactionJournalsGet,
   handleTransactionJournalsDelete,
 } from "../../src/tools/transactions.js";
-import { createTestAccount, createTestTransaction, cleanup } from "../helpers.js";
+import { createTestAccount, createTestTransaction, createTestBill, cleanup } from "../helpers.js";
 
 describe("transactions tools", () => {
   let client: FireflyClient;
@@ -208,6 +208,24 @@ describe("transactions tools", () => {
       const result = await handleTransactionsGet(client, { id: tx.id });
       expect(result.isError).toBeFalsy();
       expect(result.content[0].text).toMatch(new RegExp(tx.id));
+    });
+
+    it("shows the bill with its ID (needed for bill_id when creating)", async () => {
+      const bill = await createTestBill(client);
+      try {
+        const tx = await createTestTransaction(client, {
+          source_id: sourceAccountId,
+          destination_id: destinationAccountId,
+          bill_id: bill.id,
+        });
+        createdTransactionIds.push(Number(tx.id));
+        const result = await handleTransactionsGet(client, { id: tx.id });
+        expect(result.isError).toBeFalsy();
+        expect(result.content[0].text).toContain(`(ID: ${bill.id})`);
+        expect(result.content[0].text).toMatch(new RegExp(`Bill: .+ \\(ID: ${bill.id}\\)`));
+      } finally {
+        await cleanup(client, { bills: [Number(bill.id)] });
+      }
     });
 
     it("should return isError for non-existent transaction", async () => {

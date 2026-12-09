@@ -70,6 +70,7 @@ export interface CreateTestTransactionOverrides {
   destination_name?: string;
   category_name?: string;
   budget_id?: string;
+  bill_id?: string;
   tags?: string[];
   notes?: string;
   currency_code?: string;
