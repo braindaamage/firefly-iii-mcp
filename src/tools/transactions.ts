@@ -150,6 +150,7 @@ interface SplitAttributes {
   destination_id?: string | null;
   category_name?: string | null;
   budget_name?: string | null;
+  bill_id?: string | null;
   bill_name?: string | null;
   tags?: string[];
   notes?: string | null;
@@ -229,7 +230,8 @@ function formatSplit(split: SplitAttributes, index: number, total: number): stri
   lines.push(`  Destination: ${split.destination_name ?? `[ID: ${split.destination_id}]`}`);
   if (split.category_name) lines.push(`  Category: ${split.category_name}`);
   if (split.budget_name) lines.push(`  Budget: ${split.budget_name}`);
-  if (split.bill_name) lines.push(`  Bill: ${split.bill_name}`);
+  // Con su ID: el campo bill_id de transactions_create lo necesita y no se deduce del nombre.
+  if (split.bill_name) lines.push(`  Bill: ${split.bill_name}${split.bill_id ? ` (ID: ${split.bill_id})` : ""}`);
   if (split.tags?.length) lines.push(`  Tags: ${split.tags.join(", ")}`);
   if (split.notes) lines.push(`  Notes: ${split.notes}`);
   return lines.join("\n");

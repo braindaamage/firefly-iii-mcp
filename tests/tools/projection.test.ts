@@ -543,6 +543,188 @@ describe("projection tools", () => {
     });
   });
 
+  // ─── transfer ─────────────────────────────────────────────────────────────
+
+  describe("transfer items (engine 0.20.0)", () => {
+    let savings = "";
+    let checking = "";
+    let card = "";
+    let inactive = "";
+    let expense = "";
+
+    beforeAll(async () => {
+      const mk = async (name: string, over: Record<string, unknown> = {}) => {
+        const a = await createTestAccount(mcpClient, { name: `${name} ${Date.now()}`, ...over });
+        createdAccounts.push(Number(a.id));
+        return a.id;
+      };
+      savings = await mk("Transfer savings", { account_role: "savingAsset" });
+      checking = await mk("Transfer checking");
+      card = await mk("Transfer card", { account_role: "ccAsset", credit_card_type: "monthlyFull", monthly_payment_date: today });
+      inactive = await mk("Transfer inactive", { active: false });
+      expense = await mk("Transfer expense", { type: "expense", account_role: undefined });
+    });
+
+    const transfer = (over: Record<string, unknown> = {}) =>
+      ({
+        id: "move-1",
+        kind: "transfer",
+        status: "fixed",
+        date: addDays(today, 10),
+        amount: 250,
+        currency: "EUR",
+        description: "Ahorro a corriente",
+        sourceAccountId: savings,
+        destinationAccountId: checking,
+        ...over,
+      }) as Item;
+
+    const upsert = async (item: Item) => {
+      const res = await handleProjectionItemsUpsert(ctx, { item, expected_rev: await rev() });
+      expect(res.isError, TEXT(res)).toBeFalsy();
+      return res;
+    };
+
+    const journal = async (over: Record<string, unknown>) => {
+      const tx = await createTestTransaction(mcpClient, {
+        type: "transfer",
+        source_name: undefined,
+        destination_name: undefined,
+        source_id: savings,
+        destination_id: checking,
+        ...over,
+      });
+      createdTransactions.push(Number(tx.id));
+      return String((tx.attributes as { transactions: { transaction_journal_id: string }[] }).transactions[0]!.transaction_journal_id);
+    };
+
+    const stored = async (id = "move-1") =>
+      (await readItems(engine)).items.find((i) => i.id === id) as unknown as { status: string; paidAmount?: number; paidJournals?: string[] };
+
+    it("upsert saves a transfer between two own asset accounts", async () => {
+      const res = await upsert(transfer());
+      expect(TEXT(res)).toContain(`"destinationAccountId": "${checking}"`);
+      expect((await readItems(engine)).items.map((i) => i.kind)).toEqual(["transfer"]);
+    });
+
+    it("upsert rejects accounts that cannot take part and does not write", async () => {
+      const r = await rev();
+      const cases: [Record<string, unknown>, string][] = [
+        [{ sourceAccountId: "99999999" }, "la cuenta de origen 99999999 no existe"],
+        [{ destinationAccountId: expense }, "no es una cuenta de activo"],
+        [{ destinationAccountId: inactive }, "está inactiva"],
+        [{ destinationAccountId: card }, "es una tarjeta"],
+        [{ destinationAccountId: savings }, "deben ser distintas"],
+      ];
+      for (const [over, message] of cases) {
+        const res = await handleProjectionItemsUpsert(ctx, { item: transfer(over), expected_rev: r });
+        expect(res.isError, message).toBe(true);
+        expect(TEXT(res)).toContain(message);
+        expect(TEXT(res)).toContain("No se escribió nada");
+      }
+      // A configured card is a card too, whatever its Firefly role.
+      await writeConfig(engine, {
+        ...defaultConfig(),
+        accounts: {
+          ...defaultConfig().accounts,
+          cards: [{ accountId: checking, cutDay: 20, payDay: 5, fromAccountId: savings, rule: "statement", paymentOverrides: [] }],
+        },
+      });
+      const res = await handleProjectionItemsUpsert(ctx, { item: transfer(), expected_rev: r });
+      expect(TEXT(res)).toContain("es una tarjeta");
+      await writeConfig(engine, { ...defaultConfig(), excludedAccountIds: [savings] });
+      const excluded = await handleProjectionItemsUpsert(ctx, { item: transfer(), expected_rev: r });
+      expect(TEXT(excluded)).toContain("está excluida del saldo");
+      expect(await rev()).toBe(r);
+    });
+
+    it("list shows source → destination, filters by kind and keeps transfers out of the totals", async () => {
+      await upsert(payment() as Item);
+      await upsert(transfer());
+      const all = TEXT(await handleProjectionItemsList(ctx, {}));
+      expect(all).toContain(`Ahorro a corriente (cuenta ${savings} → ${checking})`);
+      const month = addDays(today, 10).slice(0, 7);
+      expect(all).toContain(`| ${month} | EUR | 100.00 | 0.00 |`);
+
+      const only = TEXT(await handleProjectionItemsList(ctx, { kind: "transfer" }));
+      expect(only).toContain("1 de 2 items");
+      expect(only).toContain(`| move-1 | transfer | ${addDays(today, 10)} | 250.00 EUR | fixed |`);
+      expect(only).not.toContain("Totales por mes");
+      expect(TEXT(await handleProjectionItemsList(ctx, { kind: "transfer", from: addDays(today, 11) }))).toContain("0 de 2 items");
+
+      const md = TEXT(await handleProjectionItemsExport(ctx, { format: "markdown" }));
+      expect(md).toContain("Transferencias programadas");
+      expect(md).toContain("Ahorro a corriente");
+    });
+
+    it("projection_get lists it as «programada» without changing totals, and translates its warnings", async () => {
+      const get = async () => JSON.parse(TEXT(await handleProjectionGet(ctx, { months: 2, format: "json" }))) as ProjectionResult;
+      const before = await get();
+      await upsert(transfer({ date: addDays(today, -3) }));
+      const after = await get();
+      expect(after.net).toEqual(before.net);
+      expect(after.balance).toEqual(before.balance);
+      expect(after.accountBalances.transfers.filter((t) => t.reason === "scheduled").map((t) => t.itemId)).toEqual(["move-1"]);
+
+      const md = TEXT(await handleProjectionGet(ctx, { months: 2 }));
+      expect(md).toMatch(/\| Transfer savings \d+ \| Transfer checking \d+ \| 250\.00 \| programada \|/);
+      expect(md).toMatch(/\[overdueTransfer\].*was due on \d{4}-\d\d-\d\d/);
+      expect(md).toMatch(/\[transferShort\].*Transfer savings \d+ is short 250\.00/);
+    });
+
+    it("what-if, scenarios and diff handle transfers, and an unusable account only warns there", async () => {
+      const whatIf = TEXT(await handleProjectionGet(ctx, { months: 2, scenario_items: [transfer({ destinationAccountId: card })] }));
+      expect(whatIf).toMatch(/\[invalidTransfer\].*is ignored: destination account .* is a card/);
+
+      await upsert(transfer());
+      const without = TEXT(await handleProjectionGet(ctx, { months: 2, scenario_remove_ids: ["move-1"] }));
+      expect(without).not.toContain("programada |");
+
+      const created = await handleProjectionScenarioCreate(ctx, { name: "Escenario transfer", from: "base" });
+      const id = TEXT(created).match(/Escenario creado: ([a-z0-9-]+) /)![1]!;
+      try {
+        const rev0 = Number(TEXT(await handleProjectionItemsList(ctx, { scenario: id })).match(/rev: (\d+)/)![1]);
+        const bad = await handleProjectionItemsUpsert(ctx, { scenario: id, item: transfer({ destinationAccountId: card }), expected_rev: rev0 });
+        expect(TEXT(bad)).toContain("es una tarjeta");
+        const ok = await handleProjectionItemsUpsert(ctx, { scenario: id, item: transfer({ amount: 300 }), expected_rev: rev0 });
+        expect(ok.isError, TEXT(ok)).toBeFalsy();
+        expect(TEXT(await handleProjectionScenarioDiff(ctx, { id }))).toContain("| move-1 | transfer |");
+      } finally {
+        await handleProjectionScenarioDelete(ctx, { id });
+      }
+    });
+
+    it("mark_paid links a transfer between the same accounts whatever the amount, ignoring paid_amount", async () => {
+      await upsert(transfer());
+      const j = await journal({ amount: "200.00" });
+      const res = await handleProjectionItemsMarkPaid(ctx, { id: "move-1", journal_ids: [j], paid_amount: 10, expected_rev: await rev() });
+      expect(res.isError, TEXT(res)).toBeFalsy();
+      expect(await stored()).toMatchObject({ status: "paid", paidJournals: [j] });
+      expect((await stored()).paidAmount).toBeUndefined();
+    });
+
+    it("mark_paid rejects journals that are not that transfer and does not write", async () => {
+      await upsert(transfer());
+      const good = await journal({ amount: "250.00" });
+      const reversed = await journal({ source_id: checking, destination_id: savings });
+      const other = await journal({ destination_id: sourceId });
+      const spend = await journal({ type: "withdrawal", destination_id: undefined, destination_name: "Test Destination" });
+      const r = await rev();
+      const cases: [string[], string][] = [
+        [[spend], `el journal ${spend} no es una transferencia (es withdrawal)`],
+        [[reversed], `el journal ${reversed} va de la cuenta ${checking} a la ${savings}`],
+        [[good, other], `el journal ${other} va de la cuenta ${savings} a la ${sourceId}`],
+      ];
+      for (const [journal_ids, message] of cases) {
+        const res = await handleProjectionItemsMarkPaid(ctx, { id: "move-1", journal_ids, expected_rev: r });
+        expect(res.isError, message).toBe(true);
+        expect(TEXT(res)).toContain(message);
+      }
+      expect(await rev()).toBe(r);
+      expect((await stored()).status).toBe("fixed");
+    });
+  });
+
   // ─── delete ───────────────────────────────────────────────────────────────
 
   describe("projection_items_delete", () => {

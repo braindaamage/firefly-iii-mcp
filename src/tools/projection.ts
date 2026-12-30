@@ -42,6 +42,7 @@ import type {
   Item,
   ItemsOperation,
   ProjectionResult,
+  TransferItem,
   Reminder,
   ScenarioEntry,
   ScopeNote,
@@ -140,7 +141,7 @@ export const ProjectionGetSchema = z.object({
 
 export const ProjectionItemsListSchema = z.object({
   scenario: ScenarioParam,
-  kind: z.enum(["payment", "income", "categoryOverride", "billAdjustment", "cardInstallments"]).optional(),
+  kind: z.enum(["payment", "income", "transfer", "categoryOverride", "billAdjustment", "cardInstallments"]).optional(),
   status: z.enum(["estimated", "fixed", "partial", "paid"]).optional(),
   from: z.string().regex(DATE_RE, "Use YYYY-MM-DD").optional().describe("Items on or after this date (overrides: by month)"),
   to: z.string().regex(DATE_RE, "Use YYYY-MM-DD").optional().describe("Items on or before this date (overrides: by month)"),
@@ -152,7 +153,7 @@ export const ProjectionItemsListSchema = z.object({
 export const ProjectionItemsUpsertSchema = z.object({
   scenario: ScenarioParam,
   item: ItemSchema.describe(
-    "Item to create or replace (matched by id). kind: payment | income | categoryOverride | billAdjustment | cardInstallments. cardInstallments = ONE item per deferred card purchase (cuotas): {cardAccountId, description, firstMonth (YYYY-MM, payment month of the FIRST PENDING installment), count (pending installments), amount (principal per installment, card currency), fee? (one-off fee; if omitted it is computed from the card's accounts.cards[].installmentFees by count and operation), feeAlreadyCharged? (true for purchases already in progress: the fee was charged before), operation? purchase|cash}. It is not counted in the monthly totals of items_list. categoryOverride replaces the automatic average of a category from `from` to `to` (YYYY-MM, inclusive); WITHOUT `to` it applies ONLY to the `from` month (for \"from then on\" use a far month such as 2030-12). Instead of `category`, a categoryOverride may carry `budget` (exactly one of the two): the NAME of a Firefly budget, to overwrite that budget's plan (its limit or auto-budget amount; the budget group of variable spending) in Base or in a scenario, with the same from/to/schedule/accountId/accountSplits. Use `budget` when the category belongs to a Firefly budget: an override on a member category is IGNORED (warning memberOverrideIgnored), and a `budget` that is not an active Firefly budget is ignored too (warning unknownBudget). billAdjustment, categoryOverride and repeating income accept `schedule`: amounts by month range inside one item ({from, to?, amount, range? only billAdjustment}); uncovered months use `amount`. categoryOverride and billAdjustment accept optional `accountId` (asset account the flow is paid from, for the balance by account). repeating income accepts `repeat.day: \"lastBusinessDay\"` (each occurrence falls on the last business day of its month: Mon-Fri, minus the config `holidays`). billAdjustment amounts may be 0 (no charge); `extendsBill: true` + `until` projects the bill's cadence inside the adjustment window even after the bill's end_date"
+    "Item to create or replace (matched by id). kind: payment | income | transfer | categoryOverride | billAdjustment | cardInstallments. transfer = money the user will move between TWO OWN accounts on a date: {date, amount, currency, description, sourceAccountId, destinationAccountId (different, both active asset accounts, not credit cards), status estimated|fixed|paid}. Use it instead of a payment + income pair: it ONLY changes the balance by account, never the total balance, income, outflow or net. To pay a credit card use config accounts.cards[].paymentOverrides, not transfer. cardInstallments = ONE item per deferred card purchase (cuotas): {cardAccountId, description, firstMonth (YYYY-MM, payment month of the FIRST PENDING installment), count (pending installments), amount (principal per installment, card currency), fee? (one-off fee; if omitted it is computed from the card's accounts.cards[].installmentFees by count and operation), feeAlreadyCharged? (true for purchases already in progress: the fee was charged before), operation? purchase|cash}. It is not counted in the monthly totals of items_list. categoryOverride replaces the automatic average of a category from `from` to `to` (YYYY-MM, inclusive); WITHOUT `to` it applies ONLY to the `from` month (for \"from then on\" use a far month such as 2030-12). Instead of `category`, a categoryOverride may carry `budget` (exactly one of the two): the NAME of a Firefly budget, to overwrite that budget's plan (its limit or auto-budget amount; the budget group of variable spending) in Base or in a scenario, with the same from/to/schedule/accountId/accountSplits. Use `budget` when the category belongs to a Firefly budget: an override on a member category is IGNORED (warning memberOverrideIgnored), and a `budget` that is not an active Firefly budget is ignored too (warning unknownBudget). billAdjustment, categoryOverride and repeating income accept `schedule`: amounts by month range inside one item ({from, to?, amount, range? only billAdjustment}); uncovered months use `amount`. categoryOverride and billAdjustment accept optional `accountId` (asset account the flow is paid from, for the balance by account). repeating income accepts `repeat.day: \"lastBusinessDay\"` (each occurrence falls on the last business day of its month: Mon-Fri, minus the config `holidays`). billAdjustment amounts may be 0 (no charge); `extendsBill: true` + `until` projects the bill's cadence inside the adjustment window even after the bill's end_date"
   ),
   expected_rev: ExpectedRev,
 });
@@ -175,7 +176,7 @@ export const ProjectionItemsMarkPaidSchema = z.object({
     .positive()
     .optional()
     .describe(
-      "Amount paid by THESE journals; it is ADDED to what the item already had paid. If the total reaches the item amount it becomes 'paid' (paying more is not an error); otherwise 'partial'. Omit = paid in full"
+      "Amount paid by THESE journals; it is ADDED to what the item already had paid. If the total reaches the item amount it becomes 'paid' (paying more is not an error); otherwise 'partial'. Omit = paid in full. Ignored for transfer items (always paid in full)"
     ),
   expected_rev: ExpectedRev,
 });
@@ -399,12 +400,15 @@ function json(value: unknown): string {
 
 function itemMonth(item: Item): string {
   if (item.kind === "cardInstallments") return item.firstMonth;
-  return item.kind === "payment" || item.kind === "income" ? item.date.slice(0, 7) : item.from.slice(0, 7);
+  return item.kind === "payment" || item.kind === "income" || item.kind === "transfer"
+    ? item.date.slice(0, 7)
+    : item.from.slice(0, 7);
 }
 
 function itemDateLabel(item: Item): string {
   switch (item.kind) {
     case "payment":
+    case "transfer":
       return item.date;
     case "income":
       return item.repeat
@@ -424,6 +428,8 @@ function itemLabel(item: Item): string {
     case "payment":
     case "income":
       return item.description;
+    case "transfer":
+      return `${item.description} (cuenta ${item.sourceAccountId} → ${item.destinationAccountId})`;
     case "categoryOverride":
       return `${item.budget !== undefined ? `presupuesto ${item.budget}` : item.category}${item.description ? ` · ${item.description}` : ""}`;
     case "billAdjustment":
@@ -439,7 +445,7 @@ function itemCurrency(item: Item): string {
 }
 
 function scheduleLabel(item: Item): string {
-  if (item.kind === "payment" || item.kind === "cardInstallments" || !item.schedule?.length) return "";
+  if (item.kind === "payment" || item.kind === "transfer" || item.kind === "cardInstallments" || !item.schedule?.length) return "";
   const parts = [...item.schedule]
     .sort((a, b) => a.from.localeCompare(b.from))
     .map((e) => {
@@ -704,6 +710,7 @@ function accountBalancesSection(result: ProjectionResult, months: string[], dp: 
       cover: "cobertura",
       autoTopUp: "recarga automática",
       surplus: "excedente",
+      scheduled: "programada",
     } as const;
     const shown = ab.transfers.slice(0, 30);
     out.push(
@@ -1220,6 +1227,59 @@ export async function handleProjectionItemsList(
 
 // ─── Writes ───────────────────────────────────────────────────────────────────
 
+/** Both accounts of a scheduled transfer must be active asset accounts that are not credit cards. */
+async function checkTransferAccounts(client: EngineClient, item: TransferItem): Promise<void> {
+  if (item.sourceAccountId === item.destinationAccountId) {
+    throw new InvalidOperationError("La cuenta de origen y la de destino deben ser distintas. No se escribió nada.");
+  }
+  const config = await readConfig(client);
+  const cards = new Set(config.accounts.cards.map((c) => c.accountId));
+  const problems: string[] = [];
+  for (const [role, id] of [
+    ["origen", item.sourceAccountId],
+    ["destino", item.destinationAccountId],
+  ] as const) {
+    let account: { type: string; name: string; active?: boolean; account_role?: string | null };
+    try {
+      const res = await client.get<{ data: { attributes: typeof account } }>(`/accounts/${encodeURIComponent(id)}`);
+      account = res.data.attributes;
+    } catch (error) {
+      if (!(error instanceof FireflyApiError && error.status === 404)) throw error;
+      problems.push(`la cuenta de ${role} ${id} no existe`);
+      continue;
+    }
+    const name = `la cuenta de ${role} ${id} (${account.name})`;
+    if (account.type !== "asset") problems.push(`${name} no es una cuenta de activo`);
+    else if (account.active === false) problems.push(`${name} está inactiva`);
+    else if (config.excludedAccountIds.includes(id)) problems.push(`${name} está excluida del saldo (excludedAccountIds)`);
+    else if (account.account_role === "ccAsset" || cards.has(id)) {
+      problems.push(`${name} es una tarjeta (sus pagos se ajustan con paymentOverrides en projection_config_update)`);
+    }
+  }
+  if (problems.length > 0) {
+    throw new InvalidOperationError(`Transferencia no válida: ${problems.join("; ")}. No se escribió nada.`);
+  }
+}
+
+interface JournalSplit {
+  transaction_journal_id: string | number;
+  type: string;
+  source_id: string | number;
+  destination_id: string | number;
+}
+
+/** Why a journal cannot pay a scheduled transfer (null = it can). The amount is not compared. */
+function transferJournalProblem(item: TransferItem, journalId: string, split: JournalSplit | undefined): string | null {
+  if (!split) return `no se pudo leer el journal ${journalId}`;
+  if (split.type !== "transfer") return `el journal ${journalId} no es una transferencia (es ${split.type})`;
+  const from = String(split.source_id);
+  const to = String(split.destination_id);
+  if (from !== item.sourceAccountId || to !== item.destinationAccountId) {
+    return `el journal ${journalId} va de la cuenta ${from} a la ${to}, y el item es de la ${item.sourceAccountId} a la ${item.destinationAccountId}`;
+  }
+  return null;
+}
+
 export async function handleProjectionItemsUpsert(
   ctx: ProjectionContext,
   params: ProjectionItemsUpsertParams
@@ -1227,6 +1287,7 @@ export async function handleProjectionItemsUpsert(
   try {
     const client = engineClient(ctx);
     const now = nowIso();
+    if (params.item.kind === "transfer") await checkTransferAccounts(client, params.item as TransferItem);
     if (!isBase(params.scenario)) {
       const r = await applyInScenario(client, params.scenario!, { op: "upsert", item: params.item as Item }, params.expected_rev, now);
       const item = r.items.find((i) => i.id === params.item.id);
@@ -1282,9 +1343,17 @@ export async function handleProjectionItemsMarkPaid(
 ): Promise<CallToolResult> {
   try {
     const client = engineClient(ctx);
+    const splits = new Map<string, JournalSplit | undefined>();
     for (const journalId of params.journal_ids) {
       try {
-        await client.get(`/transaction-journals/${encodeURIComponent(journalId)}`);
+        const res = await client.get<{ data?: { attributes?: { transactions?: JournalSplit[] } } }>(
+          `/transaction-journals/${encodeURIComponent(journalId)}`
+        );
+        // Firefly answers with the whole group: keep only the split of this journal.
+        splits.set(
+          journalId,
+          res.data?.attributes?.transactions?.find((t) => String(t.transaction_journal_id) === journalId)
+        );
       } catch (error) {
         if (error instanceof FireflyApiError && error.status === 404) {
           return fail(`Error marking item as paid: el journal ${journalId} no existe en Firefly III (404).`);
@@ -1298,6 +1367,13 @@ export async function handleProjectionItemsMarkPaid(
     // Reaching the item amount means paid in full (engine: no paidAmount => 'paid').
     let paidAmount: number | undefined = params.paid_amount;
     const current = doc.items.find((i) => i.id === params.id);
+    if (current?.kind === "transfer") {
+      const problems = params.journal_ids.flatMap((j) => transferJournalProblem(current, j, splits.get(j)) ?? []);
+      if (problems.length > 0) {
+        return fail(`Error marking item as paid: ${problems.join("; ")}. No se escribió nada.`);
+      }
+      paidAmount = undefined;
+    }
     if (paidAmount !== undefined && current && current.kind === "payment") {
       const previous = current.status === "partial" ? (current.paidAmount ?? 0) : current.status === "paid" ? current.amount : 0;
       const total = Math.round((previous + paidAmount) * 1e6) / 1e6;
