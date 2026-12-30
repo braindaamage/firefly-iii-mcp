@@ -762,6 +762,11 @@ describe("projection tools", () => {
         const res = await mark([j], { occurrence: month(3) });
         expect(res.isError, TEXT(res)).toBeFalsy();
         expect((await full()).paidOccurrences).toEqual([{ month: month(3), journals: [j] }]);
+        // One journal makes one occurrence: not a second month; the same one again changes nothing.
+        const other = await mark([j], { occurrence: month(2) });
+        expect(TEXT(other)).toContain(`El journal ${j} ya está vinculado a la ocurrencia ${month(3)}`);
+        expect((await mark([j], { occurrence: month(3) })).isError).toBeFalsy();
+        expect((await full()).paidOccurrences).toEqual([{ month: month(3), journals: [j] }]);
       });
 
       it("mark_paid does not write when the occurrence cannot be told or does not exist", async () => {
@@ -831,9 +836,11 @@ describe("projection tools", () => {
           const rev0 = Number(TEXT(await handleProjectionItemsList(ctx, { scenario: id })).match(/rev: (\d+)/)![1]);
           const res = await handleProjectionItemsUpsert(ctx, { scenario: id, item: series({ amount: 400 }), expected_rev: rev0 });
           expect(res.isError, TEXT(res)).toBeFalsy();
-          expect(TEXT(res)).toContain("Se conservaron las marcas guardadas (paidOccurrences)");
           expect(TEXT(res)).toContain(`"month": "${month()}"`);
           expect(TEXT(await handleProjectionScenarioDiff(ctx, { id }))).toContain(`hechas: ${month()}`);
+          // Not copied: when Base unmarks the month, the scenario does too.
+          await upsert(series({ paidOccurrences: [], paidJournals: [] }));
+          expect(TEXT(await handleProjectionItemsList(ctx, { scenario: id }))).not.toContain("hechas:");
         } finally {
           await handleProjectionScenarioDelete(ctx, { id });
         }

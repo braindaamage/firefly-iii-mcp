@@ -1329,7 +1329,7 @@ function transferJournalProblem(item: TransferItem, journalId: string, split: Jo
 }
 
 /**
- * A call that replaces a repeating transfer without its done marks keeps the stored ones.
+ * A call that replaces a repeating transfer of Base without its done marks keeps the stored ones.
  * Returns the item to save and the note for the answer; throws when the result is not valid.
  */
 function keepPaidState(item: Item, stored: Item | undefined): { item: Item; note: string } {
@@ -1366,17 +1366,16 @@ export async function handleProjectionItemsUpsert(
     const client = engineClient(ctx);
     const now = nowIso();
     if (params.item.kind === "transfer") await checkTransferAccounts(client, params.item as TransferItem);
-    const withStored = (items: Item[]) =>
-      keepPaidState(params.item as Item, items.find((i) => i.id === params.item.id));
     if (!isBase(params.scenario)) {
-      const view = await loadScenarioView(client, params.scenario);
-      const merged = withStored(view.items);
+      // Marks are only made in Base and the engine adds them to the scenario item: storing a copy here would keep a
+      // month done in the scenario after Base unmarks it.
+      const merged = keepPaidState(params.item as Item, undefined);
       const r = await applyInScenario(client, params.scenario!, { op: "upsert", item: merged.item }, params.expected_rev, now);
       const item = r.items.find((i) => i.id === params.item.id);
       return text(`Item guardado en ${r.note}. Nuevo rev: ${r.rev}${merged.note}\n\n${json(item)}`);
     }
     const doc = await readItems(client);
-    const merged = withStored(doc.items);
+    const merged = keepPaidState(params.item as Item, doc.items.find((i) => i.id === params.item.id));
     const { doc: next } = applyItemsOperation(doc, { op: "upsert", item: merged.item }, { now });
     const saved = await writeItems(client, next, params.expected_rev, { now });
     const item = saved.items.find((i) => i.id === params.item.id);
@@ -1432,6 +1431,13 @@ function transferOccurrenceMonth(
   holidays: readonly string[]
 ): string {
   const ask = "Indica occurrence (YYYY-MM). No se escribió nada.";
+  // A journal makes one occurrence: linked to another month, that month would stop being projected without being made.
+  for (const journalId of journalIds) {
+    const linked = item.paidOccurrences?.find((o) => o.journals.includes(journalId));
+    if (linked && linked.month !== occurrence) {
+      throw new InvalidOperationError(`El journal ${journalId} ya está vinculado a la ocurrencia ${linked.month}. No se escribió nada.`);
+    }
+  }
   if (occurrence !== undefined) {
     if (transferOccurrences(item, `${occurrence}-01`, `${occurrence}-31`, { holidays }).length === 0) {
       throw new InvalidOperationError(`La serie "${item.id}" no tiene ninguna ocurrencia en ${occurrence}. No se escribió nada.`);
@@ -1440,11 +1446,6 @@ function transferOccurrenceMonth(
   }
   const months = new Map<string, string[]>();
   for (const journalId of journalIds) {
-    // A journal already linked would otherwise mark a neighbouring month on a repeated call.
-    const linked = item.paidOccurrences?.find((o) => o.journals.includes(journalId));
-    if (linked) {
-      throw new InvalidOperationError(`El journal ${journalId} ya está vinculado a la ocurrencia ${linked.month}. ${ask}`);
-    }
     const date = splits.get(journalId)?.date?.slice(0, 10);
     const nearest = date && DATE_RE.test(date) ? nearestPendingTransferOccurrence(item, date, { holidays }) : null;
     if (!nearest) {
