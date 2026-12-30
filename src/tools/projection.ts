@@ -740,7 +740,7 @@ function accountBalancesSection(result: ProjectionResult, months: string[], dp: 
   return out.join("\n\n");
 }
 
-/** Spanish text of the budget (engine 0.19.0) and transfer (0.20.0) warnings; any other warning keeps the engine's message. */
+/** Spanish text of the budget warnings (engine 0.19.0); any other warning keeps the engine's message. */
 export function warningText(w: Warning): string {
   const b = w.budget ?? "?";
   const c = w.category ?? "?";
@@ -766,12 +766,6 @@ export function warningText(w: Warning): string {
       return "no se pudieron cargar los presupuestos, sus límites o las reglas de Firefly: el gasto variable se proyecta solo por categoría";
     case "unknownBudget":
       return `el ajuste${item} nombra el presupuesto ${b}, que no es un presupuesto activo de Firefly: se ignora`;
-    case "overdueTransfer":
-      return `la transferencia programada${item} está vencida y no está marcada como pagada: se proyecta hoy`;
-    case "invalidTransfer":
-      return `la transferencia programada${item} se ignora: la cuenta ${w.accountId ?? "?"} no sirve (origen y destino deben ser cuentas de activo activas, incluidas en el saldo y que no sean tarjeta)`;
-    case "transferShort":
-      return `a la cuenta ${w.accountId ?? "?"} le faltan ${w.amount?.toFixed(2) ?? "?"} (moneda principal) para la transferencia programada${item} del ${w.date ?? "?"}: se proyecta completa igualmente`;
     default:
       return w.message;
   }
@@ -1238,7 +1232,8 @@ async function checkTransferAccounts(client: EngineClient, item: TransferItem): 
   if (item.sourceAccountId === item.destinationAccountId) {
     throw new InvalidOperationError("La cuenta de origen y la de destino deben ser distintas. No se escribió nada.");
   }
-  const cards = new Set((await readConfig(client)).accounts.cards.map((c) => c.accountId));
+  const config = await readConfig(client);
+  const cards = new Set(config.accounts.cards.map((c) => c.accountId));
   const problems: string[] = [];
   for (const [role, id] of [
     ["origen", item.sourceAccountId],
@@ -1256,6 +1251,7 @@ async function checkTransferAccounts(client: EngineClient, item: TransferItem): 
     const name = `la cuenta de ${role} ${id} (${account.name})`;
     if (account.type !== "asset") problems.push(`${name} no es una cuenta de activo`);
     else if (account.active === false) problems.push(`${name} está inactiva`);
+    else if (config.excludedAccountIds.includes(id)) problems.push(`${name} está excluida del saldo (excludedAccountIds)`);
     else if (account.account_role === "ccAsset" || cards.has(id)) {
       problems.push(`${name} es una tarjeta (sus pagos se ajustan con paymentOverrides en projection_config_update)`);
     }

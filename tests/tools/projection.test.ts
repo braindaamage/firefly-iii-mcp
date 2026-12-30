@@ -632,6 +632,9 @@ describe("projection tools", () => {
       });
       const res = await handleProjectionItemsUpsert(ctx, { item: transfer(), expected_rev: r });
       expect(TEXT(res)).toContain("es una tarjeta");
+      await writeConfig(engine, { ...defaultConfig(), excludedAccountIds: [savings] });
+      const excluded = await handleProjectionItemsUpsert(ctx, { item: transfer(), expected_rev: r });
+      expect(TEXT(excluded)).toContain("está excluida del saldo");
       expect(await rev()).toBe(r);
     });
 
@@ -665,13 +668,13 @@ describe("projection tools", () => {
 
       const md = TEXT(await handleProjectionGet(ctx, { months: 2 }));
       expect(md).toMatch(/\| Transfer savings \d+ \| Transfer checking \d+ \| 250\.00 \| programada \|/);
-      expect(md).toContain("la transferencia programada move-1 está vencida");
-      expect(md).toContain(`a la cuenta ${savings} le faltan 250.00 (moneda principal)`);
+      expect(md).toMatch(/\[overdueTransfer\].*was due on \d{4}-\d\d-\d\d/);
+      expect(md).toMatch(/\[transferShort\].*Transfer savings \d+ is short 250\.00/);
     });
 
     it("what-if, scenarios and diff handle transfers, and an unusable account only warns there", async () => {
       const whatIf = TEXT(await handleProjectionGet(ctx, { months: 2, scenario_items: [transfer({ destinationAccountId: card })] }));
-      expect(whatIf).toContain(`la transferencia programada move-1 se ignora: la cuenta ${card} no sirve`);
+      expect(whatIf).toMatch(/\[invalidTransfer\].*is ignored: destination account .* is a card/);
 
       await upsert(transfer());
       const without = TEXT(await handleProjectionGet(ctx, { months: 2, scenario_remove_ids: ["move-1"] }));
