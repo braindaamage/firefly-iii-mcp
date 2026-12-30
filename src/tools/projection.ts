@@ -11,6 +11,9 @@ import {
   RevConflictError,
   InvalidOperationError,
   ItemNotFoundError,
+  nearestPendingTransferOccurrence,
+  pendingTransferOccurrences,
+  transferOccurrences,
   applyAnnotationsOperation,
   applyItemsOperation,
   applyScenarioItemsOperation,
@@ -128,7 +131,7 @@ export const ProjectionGetSchema = z.object({
     .array(ItemSchema)
     .optional()
     .describe(
-      "What-if items: same id replaces a stored item, others are added (ids must be unique). To remove stored items from the what-if use scenario_remove_ids; status 'paid' does NOT remove overrides or adjustments. Nothing is saved"
+      "What-if items: same id replaces a stored item, others are added (ids must be unique). A what-if replacing a repeating transfer should copy its paidOccurrences, or the months already done are projected again. To remove stored items from the what-if use scenario_remove_ids; status 'paid' does NOT remove overrides or adjustments. Nothing is saved"
     ),
   scenario_remove_ids: z
     .array(z.string().min(1))
@@ -153,7 +156,7 @@ export const ProjectionItemsListSchema = z.object({
 export const ProjectionItemsUpsertSchema = z.object({
   scenario: ScenarioParam,
   item: ItemSchema.describe(
-    "Item to create or replace (matched by id). kind: payment | income | transfer | categoryOverride | billAdjustment | cardInstallments. transfer = money the user will move between TWO OWN accounts on a date: {date, amount, currency, description, sourceAccountId, destinationAccountId (different, both active asset accounts, not credit cards), status estimated|fixed|paid}. Use it instead of a payment + income pair: it ONLY changes the balance by account, never the total balance, income, outflow or net. To pay a credit card use config accounts.cards[].paymentOverrides, not transfer. cardInstallments = ONE item per deferred card purchase (cuotas): {cardAccountId, description, firstMonth (YYYY-MM, payment month of the FIRST PENDING installment), count (pending installments), amount (principal per installment, card currency), fee? (one-off fee; if omitted it is computed from the card's accounts.cards[].installmentFees by count and operation), feeAlreadyCharged? (true for purchases already in progress: the fee was charged before), operation? purchase|cash}. It is not counted in the monthly totals of items_list. categoryOverride replaces the automatic average of a category from `from` to `to` (YYYY-MM, inclusive); WITHOUT `to` it applies ONLY to the `from` month (for \"from then on\" use a far month such as 2030-12). Instead of `category`, a categoryOverride may carry `budget` (exactly one of the two): the NAME of a Firefly budget, to overwrite that budget's plan (its limit or auto-budget amount; the budget group of variable spending) in Base or in a scenario, with the same from/to/schedule/accountId/accountSplits. Use `budget` when the category belongs to a Firefly budget: an override on a member category is IGNORED (warning memberOverrideIgnored), and a `budget` that is not an active Firefly budget is ignored too (warning unknownBudget). billAdjustment, categoryOverride and repeating income accept `schedule`: amounts by month range inside one item ({from, to?, amount, range? only billAdjustment}); uncovered months use `amount`. categoryOverride and billAdjustment accept optional `accountId` (asset account the flow is paid from, for the balance by account). repeating income accepts `repeat.day: \"lastBusinessDay\"` (each occurrence falls on the last business day of its month: Mon-Fri, minus the config `holidays`). billAdjustment amounts may be 0 (no charge); `extendsBill: true` + `until` projects the bill's cadence inside the adjustment window even after the bill's end_date"
+    "Item to create or replace (matched by id). kind: payment | income | transfer | categoryOverride | billAdjustment | cardInstallments. transfer = money the user will move between TWO OWN accounts on a date: {date, amount, currency, description, sourceAccountId, destinationAccountId (different, both active asset accounts, not credit cards), status estimated|fixed|paid}. Use it instead of a payment + income pair: it ONLY changes the balance by account, never the total balance, income, outflow or net. To pay a credit card use config accounts.cards[].paymentOverrides, not transfer. cardInstallments = ONE item per deferred card purchase (cuotas): {cardAccountId, description, firstMonth (YYYY-MM, payment month of the FIRST PENDING installment), count (pending installments), amount (principal per installment, card currency), fee? (one-off fee; if omitted it is computed from the card's accounts.cards[].installmentFees by count and operation), feeAlreadyCharged? (true for purchases already in progress: the fee was charged before), operation? purchase|cash}. It is not counted in the monthly totals of items_list. categoryOverride replaces the automatic average of a category from `from` to `to` (YYYY-MM, inclusive); WITHOUT `to` it applies ONLY to the `from` month (for \"from then on\" use a far month such as 2030-12). Instead of `category`, a categoryOverride may carry `budget` (exactly one of the two): the NAME of a Firefly budget, to overwrite that budget's plan (its limit or auto-budget amount; the budget group of variable spending) in Base or in a scenario, with the same from/to/schedule/accountId/accountSplits. Use `budget` when the category belongs to a Firefly budget: an override on a member category is IGNORED (warning memberOverrideIgnored), and a `budget` that is not an active Firefly budget is ignored too (warning unknownBudget). A transfer may also repeat: `repeat` {every: month|quarter|year, until?, day?: \"lastBusinessDay\"} (same as income; `date` is the first occurrence); `schedule` [{from, to?, amount}] (only with repeat) fixes the amount of those months; `auto` {mode: cover|sweep, keep?} makes the engine compute the amount of each occurrence on its day, then `amount` is only a reference (required anyway): cover = what the destination is missing to stay ≥ keep until the next occurrence, sweep = what the source can spare while staying ≥ keep (keep in the item currency, default 0; a schedule entry wins over auto). Use repeat for a recurring move, schedule when the amount changes by period, auto when it should follow the balance; all of them still only move balance between accounts. `paidOccurrences` [{month, journals}] = months already done (normally written by projection_items_mark_paid): when replacing a repeating transfer without paidOccurrences / paidJournals the stored ones are kept; send [] to discard them. billAdjustment, categoryOverride and repeating income also accept `schedule`: amounts by month range inside one item ({from, to?, amount, range? only billAdjustment}); uncovered months use `amount`. categoryOverride and billAdjustment accept optional `accountId` (asset account the flow is paid from, for the balance by account). repeating income accepts `repeat.day: \"lastBusinessDay\"` (each occurrence falls on the last business day of its month: Mon-Fri, minus the config `holidays`). billAdjustment amounts may be 0 (no charge); `extendsBill: true` + `until` projects the bill's cadence inside the adjustment window even after the bill's end_date"
   ),
   expected_rev: ExpectedRev,
 });
@@ -177,6 +180,13 @@ export const ProjectionItemsMarkPaidSchema = z.object({
     .optional()
     .describe(
       "Amount paid by THESE journals; it is ADDED to what the item already had paid. If the total reaches the item amount it becomes 'paid' (paying more is not an error); otherwise 'partial'. Omit = paid in full. Ignored for transfer items (always paid in full)"
+    ),
+  occurrence: z
+    .string()
+    .regex(/^\d{4}-(0[1-9]|1[0-2])$/, "Use YYYY-MM")
+    .optional()
+    .describe(
+      "Repeating transfer items only: month (YYYY-MM) of the occurrence these journals made. Omit to deduce it from the journal dates (the nearest pending occurrence, at most 15 days away)"
     ),
   expected_rev: ExpectedRev,
 });
@@ -408,9 +418,9 @@ function itemMonth(item: Item): string {
 function itemDateLabel(item: Item): string {
   switch (item.kind) {
     case "payment":
-    case "transfer":
       return item.date;
     case "income":
+    case "transfer":
       return item.repeat
         ? `${item.date} (cada ${item.repeat.every}${item.repeat.until ? ` hasta ${item.repeat.until}` : ""})`
         : item.date;
@@ -444,8 +454,36 @@ function itemCurrency(item: Item): string {
   return item.kind === "billAdjustment" ? (item.currency ?? "(suscripción)") : item.currency;
 }
 
+const MAX_DONE_MONTHS = 6;
+
+/** Done months and next pending occurrence of a repeating transfer (empty for any other item). */
+function occurrencesLabel(item: Item, holidays: readonly string[]): string {
+  if (item.kind !== "transfer" || !item.repeat) return "";
+  const done = (item.paidOccurrences ?? []).map((o) => o.month).sort();
+  const hidden = done.length - MAX_DONE_MONTHS;
+  const doneText = done.length
+    ? ` · hechas: ${hidden > 0 ? `${hidden} anteriores, ` : ""}${done.slice(-MAX_DONE_MONTHS).join(", ")}`
+    : "";
+  // Far enough past today (or the first date) to always hold the next one of a yearly series.
+  const today = localToday();
+  const last = `${Number((item.date > today ? item.date : today).slice(0, 4)) + 10}-12-31`;
+  const next = pendingTransferOccurrences(item, `${item.date.slice(0, 7)}-01`, last, { holidays })[0];
+  return `${doneText}${next ? ` · siguiente pendiente: ${next}` : ""}`;
+}
+
+/** Amount cell: an automatic transfer has no real amount (its `amount` is only a reference). */
+function amountLabel(item: Item): string {
+  if (item.kind === "transfer" && item.auto) {
+    const what = item.auto.mode === "cover" ? "lo que falte" : "lo que sobre";
+    return `auto: ${what}${item.auto.keep ? ` (dejar ${item.auto.keep.toFixed(2)})` : ""}`;
+  }
+  return item.kind === "payment" && item.status === "partial"
+    ? `${item.amount.toFixed(2)} (pagado ${item.paidAmount})`
+    : item.amount.toFixed(2);
+}
+
 function scheduleLabel(item: Item): string {
-  if (item.kind === "payment" || item.kind === "transfer" || item.kind === "cardInstallments" || !item.schedule?.length) return "";
+  if (item.kind === "payment" || item.kind === "cardInstallments" || !item.schedule?.length) return "";
   const parts = [...item.schedule]
     .sort((a, b) => a.from.localeCompare(b.from))
     .map((e) => {
@@ -718,12 +756,16 @@ function accountBalancesSection(result: ProjectionResult, months: string[], dp: 
         shown
           .map(
             (t) =>
-              `| ${t.date} | ${esc(names.get(t.fromId) ?? t.fromId)} | ${esc(names.get(t.toId) ?? t.toId)} | ${fmt(t.amountPrimary, dp)} | ${reason[t.reason]} |`
+              `| ${t.date} | ${esc(names.get(t.fromId) ?? t.fromId)} | ${esc(names.get(t.toId) ?? t.toId)} | ${fmt(t.amountPrimary, dp)} | ${reason[t.reason]}${t.auto ? " (auto)" : ""} |`
           )
           .join("\n")
     );
-    if (ab.transfers.length > shown.length)
-      out.push(`(${ab.transfers.length - shown.length} transferencias más no mostradas; ver format=json)`);
+    const hidden = ab.transfers.slice(shown.length);
+    if (hidden.length > 0) {
+      const scheduled = hidden.filter((t) => t.reason === "scheduled").length;
+      const note = scheduled > 0 ? `, ${scheduled} de ellas programadas` : "";
+      out.push(`(${hidden.length} transferencias más no mostradas${note}; ver format=json)`);
+    }
   }
   out.push("### Asignación de cuentas");
   if (ab.assignments.length === 0) out.push("(ninguna)");
@@ -1142,8 +1184,8 @@ function matchesDateFilter(item: Item, from?: string, to?: string): boolean {
     if (to && start > to.slice(0, 7)) return false;
     return true;
   }
-  if (item.kind === "income" && item.repeat) {
-    // Repeating income covers [date, until ?? infinity]: overlap with [from, to].
+  if ((item.kind === "income" || item.kind === "transfer") && item.repeat) {
+    // A repeating income or transfer covers [date, until ?? infinity]: overlap with [from, to].
     const until = item.repeat.until;
     if (from && until && until < from) return false;
     if (to && item.date > to) return false;
@@ -1165,16 +1207,20 @@ function matchesDateFilter(item: Item, from?: string, to?: string): boolean {
 
 const ITEMS_HEADER = "| id | tipo | fecha/meses | importe | estado | serie | descripción |\n|---|---|---|---:|---|---|---|";
 
-function itemRow(i: Item): string {
-  const amount = i.kind === "payment" && i.status === "partial"
-    ? `${i.amount.toFixed(2)} (pagado ${i.paidAmount})`
-    : i.amount.toFixed(2);
+function itemRow(i: Item, holidays: readonly string[]): string {
+  const amount = amountLabel(i);
   const rng = (i.kind === "payment" || i.kind === "billAdjustment") && i.range ? ` [${i.range.min}–${i.range.max}]` : "";
-  return `| ${i.id} | ${i.kind} | ${itemDateLabel(i)} | ${amount}${rng}${installmentFeeLabel(i)} ${itemCurrency(i)}${scheduleLabel(i)} | ${i.status} | ${itemSeries(i)} | ${esc(itemLabel(i))} |`;
+  return `| ${i.id} | ${i.kind} | ${itemDateLabel(i)}${occurrencesLabel(i, holidays)} | ${amount}${rng}${installmentFeeLabel(i)} ${itemCurrency(i)}${scheduleLabel(i)} | ${i.status} | ${itemSeries(i)} | ${esc(itemLabel(i))} |`;
 }
 
-function itemsTable(items: Item[]): string {
-  return `${ITEMS_HEADER}\n${items.map(itemRow).join("\n")}`;
+function itemsTable(items: Item[], holidays: readonly string[]): string {
+  return `${ITEMS_HEADER}\n${items.map((i) => itemRow(i, holidays)).join("\n")}`;
+}
+
+/** Configured holidays; only read when some item needs them to place its occurrences. */
+async function holidaysFor(client: EngineClient, items: Item[]): Promise<readonly string[]> {
+  if (!items.some((i) => i.kind === "transfer" && i.repeat)) return [];
+  return (await readConfig(client)).holidays;
 }
 
 export async function handleProjectionItemsList(
@@ -1182,7 +1228,8 @@ export async function handleProjectionItemsList(
   params: ProjectionItemsListParams
 ): Promise<CallToolResult> {
   try {
-    const doc = await loadScenarioView(engineClient(ctx), params.scenario);
+    const client = engineClient(ctx);
+    const doc = await loadScenarioView(client, params.scenario);
     const items = doc.items
       .filter((i) => !params.kind || i.kind === params.kind)
       .filter((i) => !params.status || i.status === params.status)
@@ -1195,7 +1242,7 @@ export async function handleProjectionItemsList(
     const out: string[] = [];
     if (doc.note) out.push(`${doc.note[0]!.toUpperCase()}${doc.note.slice(1)}. El rev de abajo es el del escenario: úsalo como expected_rev con scenario="${params.scenario}".`);
     out.push(`rev: ${doc.rev}${doc.updatedAt ? ` (actualizado ${doc.updatedAt})` : ""} · ${items.length} de ${doc.items.length} items`);
-    if (items.length > 0) out.push(itemsTable(items));
+    if (items.length > 0) out.push(itemsTable(items, await holidaysFor(client, items)));
 
     // Totals per month and currency of the listed cash items (payments and income, nominal amounts).
     const totals = new Map<string, { pay: number; inc: number }>();
@@ -1266,6 +1313,7 @@ interface JournalSplit {
   type: string;
   source_id: string | number;
   destination_id: string | number;
+  date?: string;
 }
 
 /** Why a journal cannot pay a scheduled transfer (null = it can). The amount is not compared. */
@@ -1280,6 +1328,36 @@ function transferJournalProblem(item: TransferItem, journalId: string, split: Jo
   return null;
 }
 
+/**
+ * A call that replaces a repeating transfer without its done marks keeps the stored ones.
+ * Returns the item to save and the note for the answer; throws when the result is not valid.
+ */
+function keepPaidState(item: Item, stored: Item | undefined): { item: Item; note: string } {
+  if (item.kind !== "transfer") return { item, note: "" };
+  const next: TransferItem = { ...item };
+  // An explicit empty list on a single transfer just discards the marks.
+  if (!next.repeat && next.paidOccurrences?.length === 0) delete next.paidOccurrences;
+  if (stored?.kind !== "transfer" || !stored.repeat) return { item: next, note: "" };
+  const kept: string[] = [];
+  if (item.paidOccurrences === undefined && stored.paidOccurrences?.length) {
+    next.paidOccurrences = stored.paidOccurrences;
+    kept.push("paidOccurrences");
+  }
+  if (item.paidJournals === undefined && stored.paidJournals?.length) {
+    next.paidJournals = stored.paidJournals;
+    kept.push("paidJournals");
+  }
+  if (kept.length === 0) return { item: next, note: "" };
+  const check = ItemSchema.safeParse(next);
+  if (!check.success) {
+    throw new InvalidOperationError(
+      `El item "${item.id}" no es válido al conservar las marcas guardadas (${kept.join(", ")}): ${zodDetail(check.error)}. ` +
+        "Las marcas de meses hechos solo valen en una serie (repeat): mantén repeat, o envía paidOccurrences: [] y paidJournals: [] para descartarlas. No se escribió nada."
+    );
+  }
+  return { item: next, note: `\nSe conservaron las marcas guardadas (${kept.join(", ")}).` };
+}
+
 export async function handleProjectionItemsUpsert(
   ctx: ProjectionContext,
   params: ProjectionItemsUpsertParams
@@ -1288,16 +1366,21 @@ export async function handleProjectionItemsUpsert(
     const client = engineClient(ctx);
     const now = nowIso();
     if (params.item.kind === "transfer") await checkTransferAccounts(client, params.item as TransferItem);
+    const withStored = (items: Item[]) =>
+      keepPaidState(params.item as Item, items.find((i) => i.id === params.item.id));
     if (!isBase(params.scenario)) {
-      const r = await applyInScenario(client, params.scenario!, { op: "upsert", item: params.item as Item }, params.expected_rev, now);
+      const view = await loadScenarioView(client, params.scenario);
+      const merged = withStored(view.items);
+      const r = await applyInScenario(client, params.scenario!, { op: "upsert", item: merged.item }, params.expected_rev, now);
       const item = r.items.find((i) => i.id === params.item.id);
-      return text(`Item guardado en ${r.note}. Nuevo rev: ${r.rev}\n\n${json(item)}`);
+      return text(`Item guardado en ${r.note}. Nuevo rev: ${r.rev}${merged.note}\n\n${json(item)}`);
     }
     const doc = await readItems(client);
-    const { doc: next } = applyItemsOperation(doc, { op: "upsert", item: params.item as Item }, { now });
+    const merged = withStored(doc.items);
+    const { doc: next } = applyItemsOperation(doc, { op: "upsert", item: merged.item }, { now });
     const saved = await writeItems(client, next, params.expected_rev, { now });
     const item = saved.items.find((i) => i.id === params.item.id);
-    return text(`Item guardado. Nuevo rev: ${saved.rev}\n\n${json(item)}`);
+    return text(`Item guardado. Nuevo rev: ${saved.rev}${merged.note}\n\n${json(item)}`);
   } catch (error) {
     return projectionError("upserting projection item", error);
   }
@@ -1337,6 +1420,50 @@ export async function handleProjectionItemsReplaceSeries(
   }
 }
 
+/**
+ * Month of the occurrence of a repeating transfer that the journals made: the given one, or the one
+ * deduced from the journal dates. Throws when it cannot be told.
+ */
+function transferOccurrenceMonth(
+  item: TransferItem,
+  journalIds: string[],
+  splits: Map<string, JournalSplit | undefined>,
+  occurrence: string | undefined,
+  holidays: readonly string[]
+): string {
+  const ask = "Indica occurrence (YYYY-MM). No se escribió nada.";
+  if (occurrence !== undefined) {
+    if (transferOccurrences(item, `${occurrence}-01`, `${occurrence}-31`, { holidays }).length === 0) {
+      throw new InvalidOperationError(`La serie "${item.id}" no tiene ninguna ocurrencia en ${occurrence}. No se escribió nada.`);
+    }
+    return occurrence;
+  }
+  const months = new Map<string, string[]>();
+  for (const journalId of journalIds) {
+    // A journal already linked would otherwise mark a neighbouring month on a repeated call.
+    const linked = item.paidOccurrences?.find((o) => o.journals.includes(journalId));
+    if (linked) {
+      throw new InvalidOperationError(`El journal ${journalId} ya está vinculado a la ocurrencia ${linked.month}. ${ask}`);
+    }
+    const date = splits.get(journalId)?.date?.slice(0, 10);
+    const nearest = date && DATE_RE.test(date) ? nearestPendingTransferOccurrence(item, date, { holidays }) : null;
+    if (!nearest) {
+      throw new InvalidOperationError(
+        `No hay ninguna ocurrencia pendiente de "${item.id}" cerca de la fecha del journal ${journalId} (${date ?? "sin fecha"}). ${ask}`
+      );
+    }
+    const month = nearest.slice(0, 7);
+    months.set(month, [...(months.get(month) ?? []), journalId]);
+  }
+  if (months.size > 1) {
+    const detail = [...months].map(([month, ids]) => `${ids.join(", ")} → ${month}`).join("; ");
+    throw new InvalidOperationError(
+      `Los journals corresponden a ocurrencias distintas (${detail}): marca cada una por separado. ${ask}`
+    );
+  }
+  return [...months.keys()][0]!;
+}
+
 export async function handleProjectionItemsMarkPaid(
   ctx: ProjectionContext,
   params: ProjectionItemsMarkPaidParams
@@ -1374,6 +1501,14 @@ export async function handleProjectionItemsMarkPaid(
       }
       paidAmount = undefined;
     }
+    const { holidays } = await readConfig(client);
+    const series = current?.kind === "transfer" && current.repeat ? current : undefined;
+    if (current && !series && params.occurrence !== undefined) {
+      return fail("Error marking item as paid: occurrence solo se usa en una transferencia repetida. No se escribió nada.");
+    }
+    const occurrence = series
+      ? transferOccurrenceMonth(series, params.journal_ids, splits, params.occurrence, holidays)
+      : undefined;
     if (paidAmount !== undefined && current && current.kind === "payment") {
       const previous = current.status === "partial" ? (current.paidAmount ?? 0) : current.status === "paid" ? current.amount : 0;
       const total = Math.round((previous + paidAmount) * 1e6) / 1e6;
@@ -1388,12 +1523,14 @@ export async function handleProjectionItemsMarkPaid(
         id: params.id,
         journalIds: params.journal_ids,
         ...(paidAmount !== undefined ? { paidAmount } : {}),
+        ...(occurrence !== undefined ? { occurrence } : {}),
       },
-      { now }
+      { now, holidays }
     );
     const saved = await writeItems(client, next, params.expected_rev, { now });
     const item = saved.items.find((i) => i.id === params.id);
-    return text(`Item marcado. Nuevo rev: ${saved.rev}\n\n${json(item)}`);
+    const which = occurrence ? ` (ocurrencia ${occurrence} hecha)` : "";
+    return text(`Item marcado${which}. Nuevo rev: ${saved.rev}\n\n${json(item)}`);
   } catch (error) {
     return projectionError("marking projection item as paid", error);
   }
@@ -1550,11 +1687,12 @@ export async function handleProjectionScenarioDiff(
     const d = await scenarioDiff(client, entry.id);
     const added = d.upserts.filter((u) => u.change === "added").map((u) => u.item);
     const modified = d.upserts.filter((u) => u.change === "modified").map((u) => u.item);
+    const holidays = await holidaysFor(client, [...added, ...modified]);
     const out: string[] = [
       `Diferencias de ${scenarioNote(index, entry)} respecto a ${originLabel(index, entry)}: ${added.length} añadido(s), ${modified.length} modificado(s), ${d.removedIds.length} quitado(s).`,
     ];
-    out.push(`### Añadidos\n\n${added.length > 0 ? itemsTable(added) : "(ninguno)"}`);
-    out.push(`### Modificados\n\n${modified.length > 0 ? itemsTable(modified) : "(ninguno)"}`);
+    out.push(`### Añadidos\n\n${added.length > 0 ? itemsTable(added, holidays) : "(ninguno)"}`);
+    out.push(`### Modificados\n\n${modified.length > 0 ? itemsTable(modified, holidays) : "(ninguno)"}`);
     out.push(`### Quitados\n\n${d.removedIds.length > 0 ? d.removedIds.map((id) => `- ${id}`).join("\n") : "(ninguno)"}`);
     return text(out.join("\n\n"));
   } catch (error) {

@@ -8,6 +8,8 @@ import {
   defaultConfig,
   emptyItemsDoc,
   FireflyApiError,
+  addMonthsClamped,
+  lastBusinessDay,
 } from "firefly-cashflow-engine";
 import type { FireflyClient as EngineClient, Item, ProjectionResult, Row } from "firefly-cashflow-engine";
 import { FireflyClient } from "../../src/client/firefly-client.js";
@@ -722,6 +724,177 @@ describe("projection tools", () => {
       }
       expect(await rev()).toBe(r);
       expect((await stored()).status).toBe("fixed");
+    });
+
+    describe("repeating and automatic transfers (engine 0.21.0)", () => {
+      // First occurrence today, then monthly.
+      const month = (k = 0) => addMonthsClamped(today, k).slice(0, 7);
+      const series = (over: Record<string, unknown> = {}) =>
+        transfer({ date: today, repeat: { every: "month" }, description: "Traspaso mensual", ...over });
+      const full = async () =>
+        (await readItems(engine)).items.find((i) => i.id === "move-1") as unknown as Record<string, unknown>;
+      const mark = async (journal_ids: string[], over: Record<string, unknown> = {}) =>
+        handleProjectionItemsMarkPaid(ctx, { id: "move-1", journal_ids, expected_rev: await rev(), ...over });
+      const list = async (params: Record<string, unknown> = {}) =>
+        TEXT(await handleProjectionItemsList(ctx, { kind: "transfer", ...params }));
+
+      it("mark_paid deduces the occurrence from the journal date and keeps the status", async () => {
+        await upsert(series());
+        const j = await journal({ amount: "250.00", date: today });
+        const res = await mark([j]);
+        expect(res.isError, TEXT(res)).toBeFalsy();
+        expect(TEXT(res)).toContain(`Item marcado (ocurrencia ${month()} hecha)`);
+        expect(await full()).toMatchObject({
+          status: "fixed",
+          paidOccurrences: [{ month: month(), journals: [j] }],
+          paidJournals: [j],
+        });
+        // Repeating the call without occurrence must not mark a neighbouring month.
+        const r = await rev();
+        const again = await mark([j]);
+        expect(TEXT(again)).toContain(`El journal ${j} ya está vinculado a la ocurrencia ${month()}`);
+        expect(await rev()).toBe(r);
+      });
+
+      it("mark_paid takes an explicit occurrence over the journal date", async () => {
+        await upsert(series());
+        const j = await journal({ amount: "250.00", date: today });
+        const res = await mark([j], { occurrence: month(3) });
+        expect(res.isError, TEXT(res)).toBeFalsy();
+        expect((await full()).paidOccurrences).toEqual([{ month: month(3), journals: [j] }]);
+      });
+
+      it("mark_paid does not write when the occurrence cannot be told or does not exist", async () => {
+        await upsert(series());
+        const now = await journal({ amount: "250.00", date: today });
+        const next = await journal({ amount: "250.00", date: addDays(today, 30) });
+        const old = await journal({ amount: "250.00", date: addDays(today, -60) });
+        const reversed = await journal({ source_id: checking, destination_id: savings });
+        const r = await rev();
+        const cases: [string[], Record<string, unknown>, string][] = [
+          [[old], {}, "No hay ninguna ocurrencia pendiente"],
+          [[now, next], {}, "ocurrencias distintas"],
+          [[now], { occurrence: month(-2) }, `no tiene ninguna ocurrencia en ${month(-2)}`],
+          [[reversed], { occurrence: month() }, "va de la cuenta"],
+        ];
+        for (const [ids, over, message] of cases) {
+          const res = await mark(ids, over);
+          expect(res.isError, message).toBe(true);
+          expect(TEXT(res)).toContain(message);
+        }
+        expect(await rev()).toBe(r);
+        expect((await full()).paidOccurrences).toBeUndefined();
+      });
+
+      it("mark_paid rejects occurrence on anything that is not a repeating transfer", async () => {
+        await upsert(transfer());
+        await upsert(payment() as Item);
+        const j = await journal({ amount: "250.00", date: today });
+        const r = await rev();
+        for (const id of ["move-1", "tax-m100-1"]) {
+          const res = await handleProjectionItemsMarkPaid(ctx, { id, journal_ids: [j], occurrence: month(), expected_rev: r });
+          expect(TEXT(res)).toContain("occurrence solo se usa en una transferencia repetida");
+        }
+        expect(await rev()).toBe(r);
+        expect(ProjectionItemsMarkPaidSchema.safeParse({ id: "a", journal_ids: ["1"], occurrence: "2030-13", expected_rev: 0 }).success).toBe(false);
+      });
+
+      it("upsert keeps the stored done months unless the call brings them", async () => {
+        const done = [{ month: month(), journals: ["111"] }];
+        await upsert(series({ paidOccurrences: done, paidJournals: ["111"] }));
+        const kept = await upsert(series({ amount: 300 }));
+        expect(TEXT(kept)).toContain("Se conservaron las marcas guardadas (paidOccurrences, paidJournals)");
+        expect(await full()).toMatchObject({ amount: 300, paidOccurrences: done, paidJournals: ["111"] });
+
+        const own = [{ month: month(1), journals: ["222"] }];
+        const replaced = await upsert(series({ paidOccurrences: own, paidJournals: ["222"] }));
+        expect(TEXT(replaced)).not.toContain("Se conservaron");
+        expect(await full()).toMatchObject({ paidOccurrences: own, paidJournals: ["222"] });
+
+        const r = await rev();
+        const single = await handleProjectionItemsUpsert(ctx, { item: transfer(), expected_rev: r });
+        expect(single.isError).toBe(true);
+        expect(TEXT(single)).toContain("no es válido al conservar las marcas guardadas");
+        expect(TEXT(single)).toContain("paidOccurrences requires repeat");
+        expect(await rev()).toBe(r);
+
+        await upsert(transfer({ paidOccurrences: [], paidJournals: [] }));
+        expect(await full()).not.toHaveProperty("paidOccurrences");
+        expect(await full()).not.toHaveProperty("repeat");
+      });
+
+      it("upsert keeps them in a scenario too, including the months done in Base", async () => {
+        await upsert(series({ paidOccurrences: [{ month: month(), journals: ["111"] }] }));
+        const created = await handleProjectionScenarioCreate(ctx, { name: "Escenario serie", from: "base" });
+        const id = TEXT(created).match(/Escenario creado: ([a-z0-9-]+) /)![1]!;
+        try {
+          const rev0 = Number(TEXT(await handleProjectionItemsList(ctx, { scenario: id })).match(/rev: (\d+)/)![1]);
+          const res = await handleProjectionItemsUpsert(ctx, { scenario: id, item: series({ amount: 400 }), expected_rev: rev0 });
+          expect(res.isError, TEXT(res)).toBeFalsy();
+          expect(TEXT(res)).toContain("Se conservaron las marcas guardadas (paidOccurrences)");
+          expect(TEXT(res)).toContain(`"month": "${month()}"`);
+          expect(TEXT(await handleProjectionScenarioDiff(ctx, { id }))).toContain(`hechas: ${month()}`);
+        } finally {
+          await handleProjectionScenarioDelete(ctx, { id });
+        }
+      });
+
+      it("list shows repetition, schedule, done months, the next pending one and automatic amounts", async () => {
+        await upsert(
+          series({
+            repeat: { every: "month", until: addMonthsClamped(today, 12) },
+            schedule: [{ from: month(2), amount: 300 }],
+            paidOccurrences: [{ month: month(), journals: ["111"] }],
+          })
+        );
+        await upsert(series({ id: "move-2", amount: 777, auto: { mode: "cover", keep: 50 } }));
+        await upsert(series({ id: "move-3", amount: 888, auto: { mode: "sweep" } }));
+        const out = await list();
+        expect(out).toContain(
+          `| ${today} (cada month hasta ${addMonthsClamped(today, 12)}) · hechas: ${month()} · siguiente pendiente: ${addMonthsClamped(today, 1)} | 250.00 EUR · tramos: desde ${month(2)} 300.00 |`
+        );
+        expect(out).toContain("auto: lo que falte (dejar 50.00) EUR");
+        expect(out).toContain("auto: lo que sobre EUR");
+        expect(out).not.toContain("777");
+        expect(out).not.toContain("888");
+      });
+
+      it("list summarises a long history of done months", async () => {
+        const start = addMonthsClamped(today, -8);
+        const done = Array.from({ length: 8 }, (_, k) => ({ month: month(k - 8), journals: [] }));
+        await upsert(series({ date: start, paidOccurrences: done }));
+        expect(await list()).toContain(`hechas: 2 anteriores, ${done.slice(2).map((o) => o.month).join(", ")} · siguiente`);
+      });
+
+      it("list places the next occurrence with the configured holidays", async () => {
+        const next = month(1);
+        const holiday = lastBusinessDay(next);
+        await writeConfig(engine, { ...defaultConfig(), holidays: [holiday] });
+        await upsert(series({ date: `${next}-01`, repeat: { every: "month", day: "lastBusinessDay" } }));
+        expect(await list()).toContain(`siguiente pendiente: ${lastBusinessDay(next, [holiday])}`);
+      });
+
+      it("date filters treat a repeating transfer as a range", async () => {
+        await upsert(series());
+        expect(await list({ from: addDays(today, 100) })).toContain("1 de 1 items");
+        expect(await list({ to: addDays(today, -1) })).toContain("0 de 1 items");
+        await upsert(series({ repeat: { every: "month", until: addDays(today, 40) } }));
+        expect(await list({ from: addDays(today, 100) })).toContain("0 de 1 items");
+      });
+
+      it("projection_get marks the automatic ones", async () => {
+        await upsert(series());
+        await upsert(series({ id: "move-2", auto: { mode: "cover", keep: 100000 } }));
+        const md = TEXT(await handleProjectionGet(ctx, { months: 2 }));
+        expect(md).toContain("| programada |");
+        expect(md).toContain("| programada (auto) |");
+      });
+
+      it("projection_get says how many scheduled transfers are left out of the table", async () => {
+        const items = Array.from({ length: 35 }, (_, k) => transfer({ id: `many-${k}`, amount: 1 }));
+        const md = TEXT(await handleProjectionGet(ctx, { months: 2, scenario_items: items }));
+        expect(md).toMatch(/\(\d+ transferencias más no mostradas, \d+ de ellas programadas; ver format=json\)/);
+      });
     });
   });
 
